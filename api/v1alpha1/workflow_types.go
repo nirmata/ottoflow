@@ -279,12 +279,15 @@ type Step struct {
 	// +optional
 	MatchConditions []MatchCondition `json:"matchConditions,omitempty"`
 
-	// Retry defines retry configuration for step execution
+	// Retry retries the step when it fails. On a stepTemplateRef step it also covers the template
+	// lookup and argument evaluation. Ignored on forEach steps (set forEach.step.retry for the
+	// items) and waitForCallback steps.
 	// +optional
 	Retry *RetryPolicy `json:"retry,omitempty"`
 
-	// Timeout defines maximum duration for step execution (e.g., "30s", "5m", "1h")
-	// Step fails if exceeded
+	// Timeout is the maximum duration of each attempt (e.g., "30s", "5m", "1h"); the attempt fails
+	// with a TimeoutError when it is exceeded. On a forEach step it bounds the whole loop.
+	// Not applied to waitForCallback steps (see waitForCallback.timeout).
 	// +optional
 	Timeout string `json:"timeout,omitempty"`
 
@@ -1071,11 +1074,11 @@ type StepForEachStep struct {
 	// +optional
 	MatchConditions []MatchCondition `json:"matchConditions,omitempty"`
 
-	// Retry defines retry configuration for step execution
+	// Retry retries each item when it fails. Retries of an item are not recorded in step status.
 	// +optional
 	Retry *RetryPolicy `json:"retry,omitempty"`
 
-	// Timeout defines maximum duration for step execution (e.g., "30s", "5m", "1h")
+	// Timeout is the maximum duration of each attempt of an item (e.g., "30s", "5m", "1h").
 	// +optional
 	Timeout string `json:"timeout,omitempty"`
 
@@ -1183,11 +1186,15 @@ type BackoffConfig struct {
 
 // RetryCondition defines conditions that trigger a retry
 type RetryCondition struct {
-	// ErrorType is the error type to retry on (e.g., "NetworkError", "TimeoutError", "TransientError")
+	// ErrorType is the error type to retry on: "NetworkError", "TimeoutError" or "TransientError"
+	// (timeouts, network errors, and Kubernetes 429/500/503/conflict responses).
+	// +kubebuilder:validation:Enum=NetworkError;TimeoutError;TransientError
 	// +optional
 	ErrorType string `json:"errorType,omitempty"`
 
-	// HTTPStatus is an array of HTTP status codes to retry on (e.g., [500, 502, 503, 504])
+	// HTTPStatus is an array of HTTP status codes to retry on (e.g., [500, 502, 503, 504]).
+	// Matches Kubernetes API status codes, or a code in the error text after "status", "HTTP" or
+	// "code", or followed by its reason phrase (e.g. "503 Service Unavailable").
 	// +optional
 	HTTPStatus []int `json:"httpStatus,omitempty"`
 

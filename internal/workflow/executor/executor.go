@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -418,10 +419,21 @@ func (e *WorkflowExecutor) ExecuteWorkflow(ctx context.Context, workflow *ottofl
 		workflowRun.Status.StepStatuses = make(map[string]ottoflowv1alpha1.StepStatus)
 	}
 	for _, step := range workflow.Spec.Steps {
-		if _, exists := workflowRun.Status.StepStatuses[step.Name]; !exists {
+		status, exists := workflowRun.Status.StepStatuses[step.Name]
+		if !exists {
 			workflowRun.Status.StepStatuses[step.Name] = ottoflowv1alpha1.StepStatus{
 				Phase: ottoflowv1alpha1.StepPhasePending,
 			}
+			continue
+		}
+		// Guard: the loop below only runs Pending steps, so a step stored as Running or Waiting
+		// would never run again and the run would end as "cannot make progress". The runner
+		// normally doesn't store those phases (an interrupted step is saved Pending, and a
+		// callback pause exits before step statuses are written), but if one is stored, run it
+		// again. waitForCallback steps pick up their outputs from status.pendingCallback on re-entry.
+		if status.Phase == ottoflowv1alpha1.StepPhaseRunning || status.Phase == ottoflowv1alpha1.StepPhaseWaiting {
+			status.Phase = ottoflowv1alpha1.StepPhasePending
+			workflowRun.Status.StepStatuses[step.Name] = status
 		}
 	}
 
@@ -447,7 +459,7 @@ func (e *WorkflowExecutor) ExecuteWorkflow(ctx context.Context, workflow *ottofl
 		e.emitWorkflowLevelEvent(workflow, workflowRun, "WorkflowRunning", corev1.EventTypeNormal, "Workflow run started")
 	}
 
-	// Resolve maxConcurrentSteps: at most this many steps executed per iteration (batch limit)
+	// Resolve maxConcurrentSteps: at most this many ready steps are executed per iteration (batch limit)
 	maxConcurrentSteps := int32(0) // 0 means no limit (process all ready)
 	if workflow.Spec.ExecutionLimits != nil && workflow.Spec.ExecutionLimits.MaxConcurrentSteps != nil && *workflow.Spec.ExecutionLimits.MaxConcurrentSteps > 0 {
 		maxConcurrentSteps = *workflow.Spec.ExecutionLimits.MaxConcurrentSteps
@@ -487,7 +499,7 @@ func (e *WorkflowExecutor) ExecuteWorkflow(ctx context.Context, workflow *ottofl
 				}
 			}
 
-			return nil
+			break // steps remain but none is ready; reported below
 		}
 
 		// Execute ready steps
@@ -642,7 +654,36 @@ func (e *WorkflowExecutor) ExecuteWorkflow(ctx context.Context, workflow *ottofl
 		return e.recordWorkflowSuccess(ctx, workflow, workflowRun, workflowName, namespace)
 	}
 
-	return nil
+	// Steps remain but none can run, e.g. a re-executed run whose stored status already has a
+	// failed step. Keep a step failure as the cause; otherwise name each blocked step and its
+	// phase, rather than leaving the run Running.
+	for _, step := range workflow.Spec.Steps {
+		status := workflowRun.Status.StepStatuses[step.Name]
+		if status.Phase == ottoflowv1alpha1.StepPhaseFailed && !isStepDone(step, status) {
+			msg := fmt.Sprintf("Step %s failed: %s", step.Name, status.Error)
+			e.recordWorkflowFailure(workflow, workflowRun, msg)
+			return markIfLive(ctx.Err() == nil, fmt.Errorf("workflow failed: step %s failed", step.Name))
+		}
+	}
+	msg := "workflow cannot make progress: steps not run: " + strings.Join(blockedSteps(workflow, workflowRun), ", ")
+	e.recordWorkflowFailure(workflow, workflowRun, msg)
+	return errors.New(msg)
+}
+
+// blockedSteps lists the steps that are not done as "name (phase)", in spec order.
+func blockedSteps(workflow *ottoflowv1alpha1.Workflow, workflowRun *ottoflowv1alpha1.WorkflowRun) []string {
+	var out []string
+	for _, step := range workflow.Spec.Steps {
+		status := workflowRun.Status.StepStatuses[step.Name]
+		if !isStepDone(step, status) {
+			phase := string(status.Phase)
+			if phase == "" {
+				phase = string(ottoflowv1alpha1.StepPhasePending)
+			}
+			out = append(out, fmt.Sprintf("%s (%s)", step.Name, phase))
+		}
+	}
+	return out
 }
 
 func isStepDone(step ottoflowv1alpha1.Step, status ottoflowv1alpha1.StepStatus) bool {
@@ -799,8 +840,9 @@ func (e *WorkflowExecutor) checkMatchConditions(ctx context.Context, step ottofl
 	return true, nil // All conditions true
 }
 
-// executeStep executes a single step. Returns (outputs, nil) on success so forEach can collect per-item outputs; returns (nil, err) on failure.
-func (e *WorkflowExecutor) executeStep(ctx context.Context, workflowRun *ottoflowv1alpha1.WorkflowRun, step ottoflowv1alpha1.Step) (map[string]interface{}, error) {
+// executeStepOnce executes a single attempt of a step, without retry/timeout handling (see executeStep).
+// Returns (outputs, nil) on success so forEach can collect per-item outputs; returns (nil, err) on failure.
+func (e *WorkflowExecutor) executeStepOnce(ctx context.Context, workflowRun *ottoflowv1alpha1.WorkflowRun, step ottoflowv1alpha1.Step) (map[string]interface{}, error) {
 	contextData, err := e.contextManager.ReadContext(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read context: %w", err)

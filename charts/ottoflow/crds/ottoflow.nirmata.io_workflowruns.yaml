@@ -3665,7 +3665,7 @@ spec:
                       description: Error contains error information if the step failed
                       type: string
                     lastRetryTime:
-                      description: LastRetryTime is the timestamp of last retry attempt
+                      description: LastRetryTime is when the last retry started
                       format: date-time
                       type: string
                     message:
@@ -3673,8 +3673,8 @@ spec:
                         step status
                       type: string
                     nextRetryTime:
-                      description: NextRetryTime is the timestamp when next retry
-                        will be attempted (if step is retrying)
+                      description: NextRetryTime is when the next retry will start,
+                        while one is scheduled
                       format: date-time
                       type: string
                     phase:
@@ -3696,8 +3696,8 @@ spec:
                       description: Phase represents the current phase of the step
                       type: string
                     retryCount:
-                      description: RetryCount is the number of retry attempts made
-                        (0 = initial attempt, 1+ = retries)
+                      description: RetryCount is the number of retries started (0
+                        = only the initial attempt ran)
                       type: integer
                     startTime:
                       description: StartTime is when the step execution started

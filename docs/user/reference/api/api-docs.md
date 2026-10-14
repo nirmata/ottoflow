@@ -797,8 +797,8 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `errorType` _string_ | ErrorType is the error type to retry on (e.g., "NetworkError", "TimeoutError", "TransientError") |  | Optional: \{\} <br /> |
-| `httpStatus` _integer array_ | HTTPStatus is an array of HTTP status codes to retry on (e.g., [500, 502, 503, 504]) |  | Optional: \{\} <br /> |
+| `errorType` _string_ | ErrorType is the error type to retry on: "NetworkError", "TimeoutError" or "TransientError"<br />(timeouts, network errors, and Kubernetes 429/500/503/conflict responses). |  | Enum: [NetworkError TimeoutError TransientError] <br />Optional: \{\} <br /> |
+| `httpStatus` _integer array_ | HTTPStatus is an array of HTTP status codes to retry on (e.g., [500, 502, 503, 504]).<br />Matches Kubernetes API status codes, or a code in the error text after "status", "HTTP" or<br />"code", or followed by its reason phrase (e.g. "503 Service Unavailable"). |  | Optional: \{\} <br /> |
 | `errorMessage` _string_ | ErrorMessage is an error message pattern to match (regex) |  | Optional: \{\} <br /> |
 
 
@@ -879,8 +879,8 @@ _Appears in:_
 | `outputs` _[Output](#output) array_ | Outputs defines key-value pairs written to shared context |  | Optional: \{\} <br /> |
 | `dependsOn` _string array_ | DependsOn explicitly declares step dependencies<br />Steps listed here must finish (succeed, be skipped, or fail with failurePolicy: Continue) before this step executes<br />Dependencies are not inferred from CEL expressions |  | Optional: \{\} <br /> |
 | `matchConditions` _[MatchCondition](#matchcondition) array_ | MatchConditions defines conditional execution rules for this step<br />Similar to Kubernetes ValidatingAdmissionPolicy matchConditions<br />Step executes only if ALL conditions evaluate to true<br />If ANY condition evaluates to false, the step is skipped<br />If no matchConditions are specified, the step always executes |  | Optional: \{\} <br /> |
-| `retry` _[RetryPolicy](#retrypolicy)_ | Retry defines retry configuration for step execution |  | Optional: \{\} <br /> |
-| `timeout` _string_ | Timeout defines maximum duration for step execution (e.g., "30s", "5m", "1h")<br />Step fails if exceeded |  | Optional: \{\} <br /> |
+| `retry` _[RetryPolicy](#retrypolicy)_ | Retry retries the step when it fails. On a stepTemplateRef step it also covers the template<br />lookup and argument evaluation. Ignored on forEach steps (set forEach.step.retry for the<br />items) and waitForCallback steps. |  | Optional: \{\} <br /> |
+| `timeout` _string_ | Timeout is the maximum duration of each attempt (e.g., "30s", "5m", "1h"); the attempt fails<br />with a TimeoutError when it is exceeded. On a forEach step it bounds the whole loop.<br />Not applied to waitForCallback steps (see waitForCallback.timeout). |  | Optional: \{\} <br /> |
 | `failurePolicy` _string_ | FailurePolicy determines workflow behavior on step failure<br />Fail: Step failure causes workflow to fail (default)<br />Continue: Step failure is logged but workflow continues to next step | Fail | Enum: [Fail Continue] <br />Optional: \{\} <br /> |
 | `workflowRef` _[StepWorkflowRef](#stepworkflowref)_ | WorkflowRef references another workflow to execute as a sub-workflow<br />When specified, this step executes the referenced workflow<br />Input values can be CEL expressions that reference parent workflow context<br />Sub-workflow outputs are accessible via variables.<outputName> |  | Optional: \{\} <br /> |
 | `agentRef` _[StepAgentRef](#stepagentref)_ | AgentRef references an Agent CRD for AI-powered step execution<br />When specified, this step uses an LLM agent to execute the task<br />The agent's prompt can reference workflow context (inputs, previous step outputs)<br />Agent outputs are accessible via variables.<outputName> |  | Optional: \{\} <br /> |
@@ -979,8 +979,8 @@ _Appears in:_
 | `expressions` _[Expression](#expression) array_ | Expressions are CEL expressions evaluated before step execution<br />Can reference the current item via itemVariable (default: "item") |  | Optional: \{\} <br /> |
 | `outputs` _[Output](#output) array_ | Outputs defines key-value pairs written to shared context<br />Can reference the current item via itemVariable (default: "item") |  | Optional: \{\} <br /> |
 | `matchConditions` _[MatchCondition](#matchcondition) array_ | MatchConditions defines conditional execution rules for this step |  | Optional: \{\} <br /> |
-| `retry` _[RetryPolicy](#retrypolicy)_ | Retry defines retry configuration for step execution |  | Optional: \{\} <br /> |
-| `timeout` _string_ | Timeout defines maximum duration for step execution (e.g., "30s", "5m", "1h") |  | Optional: \{\} <br /> |
+| `retry` _[RetryPolicy](#retrypolicy)_ | Retry retries each item when it fails. Retries of an item are not recorded in step status. |  | Optional: \{\} <br /> |
+| `timeout` _string_ | Timeout is the maximum duration of each attempt of an item (e.g., "30s", "5m", "1h"). |  | Optional: \{\} <br /> |
 | `failurePolicy` _string_ | FailurePolicy determines behavior on step failure |  | Enum: [Fail Continue] <br />Optional: \{\} <br /> |
 | `resourceQuery` _[StepResourceQuery](#stepresourcequery)_ | ResourceQuery defines a simplified resource query |  | Optional: \{\} <br /> |
 | `prometheusQuery` _[StepPrometheusQuery](#stepprometheusquery)_ | PrometheusQuery defines a Prometheus (PromQL) query step |  | Optional: \{\} <br /> |
@@ -1194,9 +1194,9 @@ _Appears in:_
 | `completionTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.29/#time-v1-meta)_ | CompletionTime is when the step execution completed |  | Optional: \{\} <br /> |
 | `message` _string_ | Message provides additional information about the step status |  | Optional: \{\} <br /> |
 | `error` _string_ | Error contains error information if the step failed |  | Optional: \{\} <br /> |
-| `retryCount` _integer_ | RetryCount is the number of retry attempts made (0 = initial attempt, 1+ = retries) |  | Optional: \{\} <br /> |
-| `lastRetryTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.29/#time-v1-meta)_ | LastRetryTime is the timestamp of last retry attempt |  | Optional: \{\} <br /> |
-| `nextRetryTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.29/#time-v1-meta)_ | NextRetryTime is the timestamp when next retry will be attempted (if step is retrying) |  | Optional: \{\} <br /> |
+| `retryCount` _integer_ | RetryCount is the number of retries started (0 = only the initial attempt ran) |  | Optional: \{\} <br /> |
+| `lastRetryTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.29/#time-v1-meta)_ | LastRetryTime is when the last retry started |  | Optional: \{\} <br /> |
+| `nextRetryTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.29/#time-v1-meta)_ | NextRetryTime is when the next retry will start, while one is scheduled |  | Optional: \{\} <br /> |
 
 
 #### StepTemplate
