@@ -1,7 +1,7 @@
 # Proposal: OpenShell as the Agent Sandbox Backend
 
 **Status**: Draft  
-**Supersedes**: the Agent Substrate proposal in https://github.com/nirmata/ottoflow/pull/271 as the primary path; that design remains the fallback (see [Relationship to the Agent Substrate proposal](#relationship-to-the-agent-substrate-proposal))  
+**Supersedes**: the direct Agent Substrate design in https://github.com/nirmata/ottoflow/pull/271, which remains the fallback (see [Alternatives considered](#alternatives-considered))  
 **Issue**: https://github.com/nirmata/ottoflow/issues/272
 
 ## Problem
@@ -25,15 +25,13 @@ As a result:
 - **Go SDK.** `github.com/ai-openshell/sdk-go`, versioned with OpenShell releases. It requires Go 1.26, which OttoFlow already uses.
 - **Substrate.** A Substrate compute driver is planned out of tree (https://github.com/NVIDIA/OpenShell/issues/3362). The microVM sandbox class qualifies on Substrate 1.0, and gVisor needs a delegated backend. The API has `SuspendSandbox` and `ResumeSandbox`, but no bundled driver implements them yet.
 
-## Relationship to the Agent Substrate proposal
+## Why OpenShell
 
-https://github.com/nirmata/ottoflow/pull/271 proposed running agent steps as Agent Substrate actors behind an agent-executor gateway. This proposal keeps that gateway (Option C there), the standalone executor, and the exec contract, and changes the backend the gateway calls.
+This proposal keeps the agent-executor gateway, standalone executor, and exec contract from the direct Agent Substrate design (see [Alternatives considered](#alternatives-considered)), and changes the backend the gateway calls.
 
-The new direction, and why:
-
-- **Credentials leave the sandbox from the first release.** In the Substrate plan, Phase 2 sends LLM keys and MCP credentials into the actor, and Phase 3 moves only Secret-held static headers to egress injection. Per-run tokens and OAuth2 client credentials still reach the actor (https://github.com/nirmata/ottoflow/issues/273). OpenShell injects credentials at its proxy today, and its gateway-side OAuth2 minting and per-sandbox providers may close most of https://github.com/nirmata/ottoflow/issues/273.
+- **Credentials leave the sandbox from the first release.** In the direct Substrate design, the first release sends LLM keys and MCP credentials into the actor, and a later phase moves only Secret-held static headers to egress injection. Per-run tokens and OAuth2 client credentials still reach the actor (https://github.com/nirmata/ottoflow/issues/273). OpenShell injects credentials at its proxy today, and its gateway-side OAuth2 minting and per-sandbox providers may close most of https://github.com/nirmata/ottoflow/issues/273.
 - **One integration, several backends.** OpenShell's drivers cover plain Kubernetes with `agent-sandbox` (the Layer 2 plan), microVMs, and, once https://github.com/NVIDIA/OpenShell/issues/3362 lands, Substrate. The operator picks the driver in OpenShell's configuration, so OttoFlow doesn't need a second backend integration to run on Substrate.
-- **Less OttoFlow code.** OpenShell provides the egress allowlist, L7 method checks, binary allowlist, and credential resolution that the Substrate plan builds from `CreateActorEgressPolicy` and `replaceHeaders` rules.
+- **Less OttoFlow code.** OpenShell provides the egress allowlist, L7 method checks, binary allowlist, and credential resolution that the direct Substrate design builds from `CreateActorEgressPolicy` and `replaceHeaders` rules.
 - **The spike passed.** A Go client drove OpenShell end to end on kind (see [Spike results](#spike-results)).
 
 What OttoFlow gives up, for now:
@@ -41,7 +39,38 @@ What OttoFlow gives up, for now:
 - **Warm start and density.** Sandbox creation takes about 5 seconds on the Kubernetes driver, compared with Substrate's warm pool. Suspend isn't available until a driver implements it.
 - **API maturity.** OpenShell is at v0.1.x with weekly releases; Substrate declares a 1.0 API.
 
-If the Substrate driver doesn't land, or OpenShell's API doesn't settle, the Substrate design in https://github.com/nirmata/ottoflow/pull/271 remains a direct-integration fallback behind the same gateway.
+## Alternatives considered
+
+### Direct Agent Substrate integration (fallback)
+
+[Agent Substrate](https://github.com/agent-substrate/substrate) (Apache-2.0, 1.0 API) schedules stateful *actors* onto a warm pool of gVisor or microVM *worker* pods, and snapshots an actor to suspend it and restore it on any free worker. Actors are created through the `ateapi` gRPC API, not as CRDs, and belong to an *atespace*. Callers reach an actor only through `atenet-router` with an `ate-target-actor` header over SPIFFE mTLS. Actors are default-deny, and their egress goes through `atenet-egress`, which can inject credentials into outbound requests.
+
+The design, first proposed in https://github.com/nirmata/ottoflow/pull/271 (closed in favor of this proposal):
+
+- **API.** `executionMode: substrate` on the Agent. The operator maps each namespace to one atespace, and every actor runs the operator's executor template, never one the Agent names.
+- **Dispatch.** The agent-executor gateway authorizes the caller as today, creates an actor named with an `ottoflow-` prefix, writes the actor's egress policy with `CreateActorEgressPolicy` (the LLM host, remote MCP and OAuth2 token hosts, and the namespace's extra hosts), forwards the resolved request through the router, and deletes the actor afterward. It never re-sends a request once it reaches the router, and a reaper deletes orphaned actors.
+- **Credentials.** In the first release, the gateway sends LLM keys and MCP credentials in the resolved request, so they reach the actor for one step. A later phase moves Secret-held LLM keys and static MCP headers into `replaceHeaders` egress rules, with placeholders in the actor and the egress trust bundle mounted for HTTPS. Per-run tokens, OAuth2 client credentials, and stdio Secret env values still reach the actor.
+- **Run-scoped actors.** A final phase reuses one actor across a run and suspends it while the run waits, which is Substrate's main density gain.
+
+**Pros**: Warm start, suspend and resume, and a 1.0 API.  
+**Cons**: More OttoFlow code for egress policy and credential injection, credentials inside the sandbox until a later phase, and a second integration if OttoFlow also needs a backend other than Substrate.  
+**Decision**: Not the first path. It stays the fallback if OpenShell's Substrate driver doesn't land or OpenShell's API doesn't settle. It uses the same gateway, so switching later replaces only the backend client.
+
+### Runner calls the sandbox backend directly
+
+The runner creates the sandbox and sends the exec request itself, with no gateway hop.
+
+**Pros**: No extra hop.  
+**Cons**: Every runner identity, in every namespace that runs WorkflowRuns, needs backend credentials, and they sit in the runner pod, which already runs untrusted direct `MCPToolCall` steps.  
+**Decision**: Rejected.
+
+### Delegate to kagent `SandboxAgent`s
+
+Either call a kagent `SandboxAgent` from an `externalAgentRef` step, or have the controller render each Agent as a `SandboxAgent` (`executionMode: kagent`).
+
+**Pros**: kagent manages the sandbox lifecycle.  
+**Cons**: kagent documents no A2A endpoint for `SandboxAgent`s, and `externalAgentRef` can't set the headers Substrate's router needs. The agent would be defined in kagent, so `mcpTools`, `outputExtraction`, token usage, and the agent-executor's authorization checks don't apply, and kagent becomes a requirement for every install.  
+**Decision**: Rejected.
 
 ## Spike results
 
@@ -94,7 +123,7 @@ spec:
 
 ### Sandbox image: the agent-executor in standalone mode
 
-As in https://github.com/nirmata/ottoflow/pull/271, the sandbox runs the agent-executor binary with a standalone flag. In that mode it has no Kubernetes client, no ServiceAccount token, and no TLS key, listens on plain HTTP on `127.0.0.1`, and accepts a resolved request: today's `ExecRequest` plus the Agent spec and a resolved MCP client configuration for each MCPServer. It runs the same `RoutingAgentExecutor` as `service` mode and returns today's `ExecResponse`. Credentials in the resolved request are OpenShell placeholders, not values.
+As in the direct Substrate design, the sandbox runs the agent-executor binary with a standalone flag. In that mode it has no Kubernetes client, no ServiceAccount token, and no TLS key, listens on plain HTTP on `127.0.0.1`, and accepts a resolved request: today's `ExecRequest` plus the Agent spec and a resolved MCP client configuration for each MCPServer. It runs the same `RoutingAgentExecutor` as `service` mode and returns today's `ExecResponse`. Credentials in the resolved request are OpenShell placeholders, not values.
 
 ### Gateway dispatch
 
@@ -130,7 +159,7 @@ For a `sandbox` Agent, the agent-executor's exec handler:
 | stdio MCP Secret env values | Sent in the resolved request; in the sandbox for one step |
 | Kubernetes credentials | None; MCP tools that need cluster access don't fit `sandbox` mode yet |
 
-The per-run and OAuth2 rows depend on the follow-up spike (Phase 0). If either fails, that credential reaches the sandbox for one step, as in the Substrate plan, and https://github.com/nirmata/ottoflow/issues/273 stays open for it.
+The per-run and OAuth2 rows depend on the follow-up spike (Phase 0). If either fails, that credential reaches the sandbox for one step, as in the direct Substrate design, and https://github.com/nirmata/ottoflow/issues/273 stays open for it.
 
 ### Network and policy
 
