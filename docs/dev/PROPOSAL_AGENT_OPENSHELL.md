@@ -26,13 +26,13 @@ As a result:
 - **Workspaces and roles.** A workspace is an access and resource boundary: sandboxes, providers, profiles, and policies belong to one workspace. A Workspace Admin manages providers, profiles, and policies in that workspace, and a Workspace User creates sandboxes and uses its providers. With mTLS, the gateway maps a client certificate's subject to a user principal.
 - **Credential storage.** By default the gateway encrypts provider credentials in its database with AES-256-GCM under a key-encryption key held in a Kubernetes Secret. Vault and Kubernetes Secret credential drivers are alternatives.
 - **Gateway deployment.** The chart defaults to one gateway replica on SQLite. More replicas need an external PostgreSQL database (`server.externalDbSecret`). Anonymous telemetry is on by default (`telemetryEnabled: true`).
-- **Substrate.** A Substrate compute driver is an open community proposal (https://github.com/NVIDIA/OpenShell/issues/3362), not a maintainer commitment, and it needs upstream contract changes first. One contributor reports the microVM class working on Substrate 1.0. On gVisor, the sandbox fails OpenShell's conformance checks (https://github.com/NVIDIA/OpenShell/issues/3361), so gVisor doesn't qualify today. The API has `SuspendSandbox` and `ResumeSandbox`, but no bundled driver implements them yet.
+- **Substrate.** A Substrate compute driver is an open community proposal (https://github.com/NVIDIA/OpenShell/issues/3362), not a maintainer commitment, and it needs upstream contract changes first. One contributor reports the microVM class working on Substrate 1.0. On gVisor, the sandbox supervisor fails closed, because gVisor lacks Landlock and a seccomp flag it needs (https://github.com/NVIDIA/OpenShell/issues/3362#issuecomment-6339445904), so gVisor doesn't qualify today. The API has `SuspendSandbox` and `ResumeSandbox`, but no bundled driver implements them yet.
 
 ## Why OpenShell
 
 This proposal keeps the agent-executor gateway, standalone executor, and exec contract from the direct Agent Substrate design (see [Alternatives considered](#alternatives-considered)), and changes the backend the gateway calls.
 
-- **Credentials leave the sandbox from the first release.** In the direct Substrate design, the first release sends LLM keys and MCP credentials into the actor, and a later phase moves only Secret-held static headers to egress injection. Per-run tokens and OAuth2 client credentials still reach the actor (https://github.com/nirmata/ottoflow/issues/273). OpenShell injects credentials at its proxy today, and its gateway-side OAuth2 minting and per-sandbox providers may close most of https://github.com/nirmata/ottoflow/issues/273.
+- **Most credentials leave the sandbox from the first release.** In the direct Substrate design, the first release sends LLM keys and MCP credentials into the actor, and a later phase moves only Secret-held static headers to egress injection. Per-run tokens and OAuth2 client credentials still reach the actor (https://github.com/nirmata/ottoflow/issues/273). OpenShell injects credentials at its proxy today, and its gateway-side OAuth2 minting and per-sandbox providers may close most of https://github.com/nirmata/ottoflow/issues/273.
 - **One integration, several backends.** OpenShell's drivers cover plain Kubernetes with `agent-sandbox` (the Layer 2 plan) and microVMs today. If https://github.com/NVIDIA/OpenShell/issues/3362 lands, they also cover Substrate, and the operator picks the driver in OpenShell's configuration, with no second OttoFlow integration. That's an option, not a plan: OttoFlow revisits it at the Phase 0 exit review and again by 2027-03-31 (see [Exit criteria and fallback](#exit-criteria-and-fallback)).
 - **Less OttoFlow code.** OpenShell provides the egress allowlist, L7 method checks, binary allowlist, and credential resolution that the direct Substrate design builds from `CreateActorEgressPolicy` and `replaceHeaders` rules.
 - **The spike passed.** A Go client drove OpenShell end to end on kind (see [Spike results](#spike-results)).
@@ -121,7 +121,7 @@ spec:
 
 - `executionMode` defaults to `service`, so existing Agents keep today's behavior.
 - The Agent names no image, driver, or OpenShell workspace. Every sandbox runs the operator's executor image, so an Agent author can't swap the image and skip the checks the executor runs.
-- Each Kubernetes namespace maps to at most one OpenShell workspace, so each tenant namespace gets its own workspace. The gateway's configuration (a chart value) sets the mapping in one of two modes: an explicit list of namespace-to-workspace entries, or a same-name rule that maps a namespace to the workspace of the same name, for installs that create tenant namespaces on the fly. Under the same-name rule, whoever creates the namespace also creates its workspace; the gateway doesn't create workspaces. The gateway runs an Agent's sandboxes only in the workspace mapped to the Agent's namespace.
+- Each Kubernetes namespace maps to at most one OpenShell workspace, so each tenant namespace gets its own workspace. The gateway's configuration (a chart value) sets the mapping in one of two modes: an explicit list of namespace-to-workspace entries, or a same-name rule that maps a namespace to the workspace of the same name, for installs that create tenant namespaces on the fly. Explicit entries take precedence. OpenShell workspace names are DNS labels of at most 19 characters with no `--`, while namespace names can have up to 63 characters, so the same-name rule maps only namespaces whose names are valid workspace names. Any other namespace needs an explicit entry, or its `sandbox` steps fail at dispatch step 2. Under the same-name rule, whoever creates the namespace also creates its workspace and makes the agent-executor's OpenShell principal a Workspace Admin in it (see [Gateway identity and authorization](#gateway-identity-and-authorization)); the gateway doesn't create workspaces. The gateway runs an Agent's sandboxes only in the workspace mapped to the Agent's namespace.
 - A validating webhook rejects `sandbox` when the feature is off.
 - **Fail closed.** A `sandbox` step never falls back to `service` mode. If the namespace has no workspace, the OpenShell gateway is unreachable, or any setup call fails, the step fails with an error that names the stage.
 
@@ -146,25 +146,26 @@ The OpenShell implementation maps these to profiles, providers, and sandboxes. A
 
 For a `sandbox` Agent, the agent-executor's exec handler:
 
-1. Authenticates and authorizes the caller, and reads the Agent and its MCPServers, as today.
+1. Authenticates the caller and checks its `invoke` grant, as today. That check is one grant in the release namespace, and the Agent's namespace comes from the request URL, so it doesn't stop a run in one tenant namespace from naming an Agent in another. The gateway therefore also checks, with a SubjectAccessReview, that the caller's ServiceAccount may `use` Agents in the Agent's namespace, and refuses the call otherwise. An operator can still share an Agent across namespaces by granting that verb. The gateway then reads the Agent and its MCPServers. The run headers (see **Observability** below) are for logs only and never feed this check.
 2. Looks up the workspace mapped to the Agent's namespace, and fails the call if there is none.
-3. Builds the sandbox's profiles and providers:
-   - A profile per credentialed endpoint: the LLM provider endpoint and each remote MCPServer with static header auth (`bearer`, `apiKey`, or `basic`), with the auth style, the `read-write` access preset (LLM and MCP calls are POST requests), and the executor binary.
+3. Takes a slot under the namespace's concurrency cap (see **Concurrency** below), waiting if none is free.
+4. Builds the sandbox's profiles and providers:
+   - A profile per credentialed endpoint: the LLM provider endpoint and each remote MCPServer with static header auth (`bearer`, `apiKey`, or `basic`), with the auth style, the `read-write` access preset (LLM and MCP calls are POST requests), and the executor binary. Request-body credential rewrite stays off, which is OpenShell's default. With it on, a tool could put the placeholder in a prompt, the proxy would send the real key to the LLM, and the model could echo it back into the sandbox.
    - A provider per profile, holding the value the gateway resolves from the Secret, or from the `X-LLM-Env` header for per-run tokens such as `NIRMATA_LLM_TOKEN`.
    - For an OAuth2 MCPServer, a provider that the OpenShell gateway refreshes with the client-credentials strategy, so the client secret never reaches the sandbox.
 
    The gateway names these after the sandbox, so they live and die with it.
-4. Calls `CreateSandbox` in the workspace with the operator's executor image, the providers above, and a sandbox policy for the hosts with no credential:
+5. Calls `CreateSandbox` in the workspace with the operator's executor image, the providers above, and a sandbox policy for the hosts with no credential:
    - Remote MCPServers with no `spec.auth` or `none` auth, at `read-write`.
    - Package registries that `uvx` and `npx` stdio servers reach, at `read-only`, so a sandbox can download packages but can't publish them.
    - The extra hosts the operator configures for the namespace, at the preset the operator sets, `read-only` by default.
 
    It waits for the sandbox to be ready. Sandbox names use a fixed `of-` prefix and fit OpenShell's 19-character limit.
-5. Starts the standalone executor with `ExecSandbox`, and POSTs the resolved request to it through `ForwardTcp`.
-6. Deletes the sandbox and its providers and profiles when the call finishes, fails, or is cancelled.
-7. Returns the executor's `ExecResponse` to the runner unchanged.
+6. Starts the standalone executor with `ExecSandbox`, and POSTs the resolved request to it through `ForwardTcp`.
+7. Deletes the sandbox and its providers and profiles when the call finishes, fails, or is cancelled.
+8. Returns the executor's `ExecResponse` to the runner unchanged.
 
-**Timeouts and retries.** The gateway is bounded by the runner's request context, which times out after 30 minutes (`internal/workflow/executor/exec_client.go`). The gateway may retry the setup calls in steps 3 and 4, but once it has sent the request to the sandbox it never re-sends it or creates a second sandbox for the same call, since the exec endpoint isn't idempotent.
+**Timeouts and retries.** The gateway is bounded by the runner's request context, which times out after 30 minutes (`internal/workflow/executor/exec_client.go`). The gateway may retry the setup calls in steps 4 and 5, but once it has sent the request to the sandbox it never re-sends it or creates a second sandbox for the same call, since the exec endpoint isn't idempotent.
 
 **Orphaned sandboxes.** If the gateway restarts during a step, its cleanup never runs. On startup and then every 5 minutes, the gateway lists objects with the step-scoped `of-` prefix in its mapped workspaces:
 
@@ -173,9 +174,9 @@ For a `sandbox` Agent, the agent-executor's exec handler:
 
 Run-scoped sandboxes (Phase 2) use a different prefix, so this age rule never deletes them.
 
-**Concurrency.** The gateway caps concurrent sandboxes per namespace (a chart value). A call over the cap waits for a slot until its request context ends, then fails.
+**Concurrency.** The gateway caps concurrent sandboxes per namespace (a chart value). A call takes its slot in step 3, before it creates any provider or profile, so a call that waits for a slot holds nothing the reaper could delete. A call over the cap waits until its request context ends, then fails.
 
-**Version check.** On startup, the gateway reads the OpenShell gateway's version from its health RPC. If the version isn't the one this OttoFlow release supports, sandbox mode stays off and the gateway logs why, so `sandbox` steps fail closed.
+**Version check.** Each OttoFlow release states a supported range of OpenShell releases: a minimum, and an upper bound that excludes the next minor version. On startup and then every 5 minutes, the gateway reads the OpenShell gateway's version from its health RPC. If the version is outside the range, sandbox mode is off until a later check finds a supported version, and the gateway logs why, so `sandbox` steps fail closed. An OpenShell upgrade within the range keeps sandbox mode on, and an upgrade back into the range turns it on again without a restart.
 
 **Observability.** The gateway reports each failure as an `ExecErrorResponse` whose message names the stage and the sandbox. The runner adds headers with the WorkflowRun namespace and name and the step name, and the gateway logs them with the sandbox name. The gateway exports metrics for sandbox create-to-ready latency, failures by stage, active sandboxes by namespace, calls waiting on the concurrency cap, and orphans reaped.
 
@@ -242,7 +243,7 @@ OttoFlow returns to the direct Substrate design if any criterion fails, if two c
 
 ## Testing and verification
 
-- Unit tests: webhook validation; gateway dispatch with a fake OpenShell client, including cleanup on success, failure, and cancellation, no re-send after the request reaches the sandbox, refusal of an unmapped namespace, the profiles and providers built from the Agent and its MCPServers, and the reaper; the standalone executor with resolved specs and no Kubernetes client.
+- Unit tests: webhook validation; gateway dispatch with a fake OpenShell client, including cleanup on success, failure, and cancellation, no re-send after the request reaches the sandbox, refusal of a caller that may not use Agents in the Agent's namespace, refusal of an unmapped namespace, the concurrency slot taken before setup, the version range and its recheck, the profiles and providers built from the Agent and its MCPServers, and the reaper; the standalone executor with resolved specs and no Kubernetes client.
 - e2e on kind with OpenShell's Kubernetes driver: an `agentRef` step on a `sandbox` Agent returns the same outputs and token usage as in `service` mode, only placeholders appear in the sandbox, and no sandbox or provider remains after the run.
 - Measure step latency against `service` mode, including `uvx` and `npx` stdio servers.
 
@@ -254,14 +255,14 @@ OttoFlow returns to the direct Substrate design if any criterion fails, if two c
   - Set `telemetryEnabled: false` unless you want OpenShell to send anonymous telemetry.
   - Keep the key-encryption key Secret, or use the Vault credential driver.
 - The feature is off in the chart by default; with it off, the webhook rejects `executionMode: sandbox`.
-- OttoFlow pins one OpenShell release and `sdk-go` version at a time. Moving to a new release is an explicit upgrade with its own e2e run, because the API changes between v0.1.x releases.
+- Each OttoFlow release builds against one `sdk-go` version and supports a range of OpenShell releases (see [Version check](#gateway-dispatch)). CI runs the e2e test against the newest OpenShell release in the range, and raising the minimum is an explicit change with its own e2e run, because the API changes between v0.1.x releases.
 
 ## Open questions
 
 1. **Long-lived or per-sandbox providers.** This proposal creates providers per sandbox, which keeps Secret changes simple but adds API calls to every dispatch. Should a controller instead reconcile long-lived providers for Secret-held credentials?
 2. **Typed SDK gaps.** Should OttoFlow contribute access presets and enforcement mode to `sdk-go`'s typed profile import, or use the raw gRPC types?
-3. **Default driver.** Should the docs recommend the Kubernetes driver with gVisor or the MicroVM driver for production?
-4. **Workspace creation.** Under the same-name mapping, should OttoFlow document a recipe (for example, a Kyverno generate policy) that creates a workspace when a tenant namespace is created?
+3. **Default driver.** Should the docs recommend the Kubernetes driver or the MicroVM driver for production? gVisor doesn't qualify for either today (see [Background](#background-openshell)).
+4. **Workspace creation.** Under the same-name mapping, should OttoFlow document a recipe (for example, a Kyverno generate policy) that creates a workspace, and makes the agent-executor's principal a Workspace Admin in it, when a tenant namespace is created?
 
 ## Future work
 
