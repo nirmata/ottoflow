@@ -414,28 +414,7 @@ func (e *WorkflowExecutor) ExecuteWorkflow(ctx context.Context, workflow *ottofl
 		return e.failBeforeSteps(ctx, workflow, workflowRun, fmt.Errorf("failed to build DAG: %w", err))
 	}
 
-	// Initialize step statuses
-	if workflowRun.Status.StepStatuses == nil {
-		workflowRun.Status.StepStatuses = make(map[string]ottoflowv1alpha1.StepStatus)
-	}
-	for _, step := range workflow.Spec.Steps {
-		status, exists := workflowRun.Status.StepStatuses[step.Name]
-		if !exists {
-			workflowRun.Status.StepStatuses[step.Name] = ottoflowv1alpha1.StepStatus{
-				Phase: ottoflowv1alpha1.StepPhasePending,
-			}
-			continue
-		}
-		// Guard: the loop below only runs Pending steps, so a step stored as Running or Waiting
-		// would never run again and the run would end as "cannot make progress". The runner
-		// normally doesn't store those phases (an interrupted step is saved Pending, and a
-		// callback pause exits before step statuses are written), but if one is stored, run it
-		// again. waitForCallback steps pick up their outputs from status.pendingCallback on re-entry.
-		if status.Phase == ottoflowv1alpha1.StepPhaseRunning || status.Phase == ottoflowv1alpha1.StepPhaseWaiting {
-			status.Phase = ottoflowv1alpha1.StepPhasePending
-			workflowRun.Status.StepStatuses[step.Name] = status
-		}
-	}
+	initStepStatuses(workflow, workflowRun)
 
 	// Set current workflow so forEach (and other steps) can invoke progress callback with workflow for CLI display
 	e.currentWorkflow = workflow
@@ -654,9 +633,38 @@ func (e *WorkflowExecutor) ExecuteWorkflow(ctx context.Context, workflow *ottofl
 		return e.recordWorkflowSuccess(ctx, workflow, workflowRun, workflowName, namespace)
 	}
 
-	// Steps remain but none can run, e.g. a re-executed run whose stored status already has a
-	// failed step. Keep a step failure as the cause; otherwise name each blocked step and its
-	// phase, rather than leaving the run Running.
+	return e.failNoProgress(ctx, workflow, workflowRun)
+}
+
+// initStepStatuses adds a Pending status for every step that has none.
+func initStepStatuses(workflow *ottoflowv1alpha1.Workflow, workflowRun *ottoflowv1alpha1.WorkflowRun) {
+	if workflowRun.Status.StepStatuses == nil {
+		workflowRun.Status.StepStatuses = make(map[string]ottoflowv1alpha1.StepStatus)
+	}
+	for _, step := range workflow.Spec.Steps {
+		status, exists := workflowRun.Status.StepStatuses[step.Name]
+		if !exists {
+			workflowRun.Status.StepStatuses[step.Name] = ottoflowv1alpha1.StepStatus{
+				Phase: ottoflowv1alpha1.StepPhasePending,
+			}
+			continue
+		}
+		// Guard: the main loop only runs Pending steps, so a step stored as Running or Waiting
+		// would never run again and the run would end as "cannot make progress". The runner
+		// normally doesn't store those phases (an interrupted step is saved Pending, and a
+		// callback pause exits before step statuses are written), but if one is stored, run it
+		// again. waitForCallback steps pick up their outputs from status.pendingCallback on re-entry.
+		if status.Phase == ottoflowv1alpha1.StepPhaseRunning || status.Phase == ottoflowv1alpha1.StepPhaseWaiting {
+			status.Phase = ottoflowv1alpha1.StepPhasePending
+			workflowRun.Status.StepStatuses[step.Name] = status
+		}
+	}
+}
+
+// failNoProgress fails a run whose remaining steps can't run, e.g. a re-executed run whose
+// stored status already has a failed step. A step failure stays the cause; otherwise each
+// blocked step is named with its phase, rather than leaving the run Running.
+func (e *WorkflowExecutor) failNoProgress(ctx context.Context, workflow *ottoflowv1alpha1.Workflow, workflowRun *ottoflowv1alpha1.WorkflowRun) error {
 	for _, step := range workflow.Spec.Steps {
 		status := workflowRun.Status.StepStatuses[step.Name]
 		if status.Phase == ottoflowv1alpha1.StepPhaseFailed && !isStepDone(step, status) {
