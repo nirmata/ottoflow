@@ -89,7 +89,7 @@ func (e *WorkflowExecutor) executeStepTemplate(ctx context.Context, workflowRun 
 		return nil, fmt.Errorf("failed to instantiate step template: %w", err)
 	}
 
-	// Merge step-level fields (dependsOn, matchConditions, retry, timeout, failurePolicy)
+	// Merge step-level fields (dependsOn, matchConditions, failurePolicy)
 	// These can be overridden at the step level
 	if len(step.DependsOn) > 0 {
 		instantiatedStep.DependsOn = step.DependsOn
@@ -97,12 +97,10 @@ func (e *WorkflowExecutor) executeStepTemplate(ctx context.Context, workflowRun 
 	if len(step.MatchConditions) > 0 {
 		instantiatedStep.MatchConditions = step.MatchConditions
 	}
-	if step.Retry != nil {
-		instantiatedStep.Retry = step.Retry
-	}
-	if step.Timeout != "" {
-		instantiatedStep.Timeout = step.Timeout
-	}
+	// retry and timeout: the referencing step's policy already wraps this whole call (template
+	// lookup, arguments, execution), see executeStep; the template's own are ignored (documented).
+	instantiatedStep.Retry = nil
+	instantiatedStep.Timeout = ""
 	if step.FailurePolicy != "" {
 		instantiatedStep.FailurePolicy = step.FailurePolicy
 	}
