@@ -147,6 +147,15 @@ Runner Jobs run under a least-privilege `ottoflow-runner-role` ClusterRole, sepa
 | `agentExecutor.tls.secretName` | Use existing TLS Secret instead of internal cert generation | `""` |
 | `agentExecutor.llmCredentialsSecret` | Secret injected into the agent-executor pod via `envFrom` (LLM provider keys) for steps using `agentRef`, and also mounted at `/etc/ottoflow/llm-credentials`: a provider's key file (e.g. `ANTHROPIC_API_KEY`) is re-read on every call and wins over the same variable in the environment. See the [upgrade note](../../docs/user/upgrades/agent-executor-key-file.md) | `""` (no injection) |
 | `agentExecutor.resources` | Resource limits and requests | `{}` (defaults provided) |
+| `agentExecutor.sandbox.enabled` | Run Agents with `executionMode: sandbox` in OpenShell sandboxes. Requires an installed OpenShell gateway, which this chart doesn't install | `false` |
+| `agentExecutor.sandbox.openshell.endpoint` | OpenShell gateway gRPC endpoint (`host:port`). Required when sandbox mode is on | `""` |
+| `agentExecutor.sandbox.openshell.clientCertSecret` | Existing Secret with the agent-executor's client certificate (`tls.crt`, `tls.key`) and the gateway CA (`ca.crt`), mounted at `/etc/ottoflow/openshell-tls`. Required when sandbox mode is on | `""` |
+| `agentExecutor.sandbox.executorImage.repository` | Image every sandbox runs. Required when sandbox mode is on | `""` |
+| `agentExecutor.sandbox.executorImage.digest` | Digest of the sandbox image (`sha256:<64 hex characters>`). Required when sandbox mode is on | `""` |
+| `agentExecutor.sandbox.workspaces.namespaces` | Explicit namespace-to-workspace entries (`namespace: workspace`); they take precedence over the same-name rule | `{}` |
+| `agentExecutor.sandbox.workspaces.sameName` | Map each namespace to the OpenShell workspace of the same name. Maps only namespaces that are valid workspace names: DNS labels of at most 19 characters with no `--`. Any other namespace needs an explicit entry | `false` |
+| `agentExecutor.sandbox.extraEgressHosts` | Extra hosts a namespace's sandboxes may reach, keyed by namespace: a list of `host`, optional `port` (default `443`), and optional `access` (`read-only`, `read-write`, or `full`; default `read-only`) | `{}` |
+| `agentExecutor.sandbox.maxConcurrentPerNamespace` | Maximum concurrent sandboxes per namespace; a call over the cap waits for a slot | `10` |
 
 **Note**: The agent-executor serves HTTPS and requires TLS certs. By default, the internal certificate controller (kyverno/pkg) provisions self-signed CA and TLS certs—no cert-manager required.
 
