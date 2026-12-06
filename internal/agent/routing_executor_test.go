@@ -71,6 +71,36 @@ var _ = Describe("RoutingAgentExecutor", func() {
 		Entry("unknown", "some-unrecognized-provider"),
 	)
 
+	DescribeTable("refuses executionMode sandbox before any delegate runs",
+		func(provider string) {
+			agentCRD := &ottoflowv1alpha1.Agent{
+				ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "default"},
+				Spec: ottoflowv1alpha1.AgentSpec{
+					ModelProvider: provider,
+					ExecutionMode: ottoflowv1alpha1.AgentExecutionModeSandbox,
+				},
+			}
+			_, _, err := router.ExecuteAgent(ctx, agentCRD, "prompt", nil, "default")
+			Expect(err).To(MatchError(ContainSubstring(`spec.executionMode "sandbox" is not supported yet`)))
+			Expect(nirmataMock.GetCallCount() + defaultMock.GetCallCount()).To(Equal(0))
+		},
+		Entry("nirmata", "nirmata"),
+		Entry("anthropic", "anthropic"),
+	)
+
+	It("runs executionMode service as today", func() {
+		agentCRD := &ottoflowv1alpha1.Agent{
+			ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "default"},
+			Spec: ottoflowv1alpha1.AgentSpec{
+				ModelProvider: "anthropic",
+				ExecutionMode: ottoflowv1alpha1.AgentExecutionModeService,
+			},
+		}
+		response, _, err := router.ExecuteAgent(ctx, agentCRD, "prompt", nil, "default")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(response).To(Equal("from default"))
+	})
+
 	typeOnly := &ottoflowv1alpha1.AgentThinking{Type: "disabled"}
 	DescribeTable("refuses a non-empty spec.thinking on every provider but anthropic, before any delegate runs",
 		func(provider string, thinking *ottoflowv1alpha1.AgentThinking) {
