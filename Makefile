@@ -183,6 +183,15 @@ test-e2e-kind: ## Ensure a kind cluster exists, then run e2e tests with webhooks
 	fi
 	$(MAKE) test-e2e
 
+.PHONY: openshell-kind
+openshell-kind: ## Create a kind cluster with Calico, agent-sandbox, and the OpenShell gateway, then check a sandbox over ForwardTcp.
+	./hack/openshell-kind.sh up
+	./hack/openshell-kind.sh verify
+
+.PHONY: openshell-kind-delete
+openshell-kind-delete: ## Delete the OpenShell kind cluster.
+	./hack/openshell-kind.sh down
+
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter
 	$(GOLANGCI_LINT) run
