@@ -19,7 +19,11 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-const sandboxDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+const (
+	kindDeployment = "Deployment"
+	sandboxRepo    = "ghcr.io/example/agent-executor"
+	sandboxDigest  = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+)
 
 const sandboxOnValues = `agentExecutor:
   sandbox:
@@ -28,7 +32,7 @@ const sandboxOnValues = `agentExecutor:
       endpoint: openshell.openshell.svc:8080
       clientCertSecret: openshell-client
     executorImage:
-      repository: ghcr.io/example/agent-executor
+      repository: ` + sandboxRepo + `
       digest: ` + sandboxDigest + `
     workspaces:
       sameName: true
@@ -65,7 +69,7 @@ func renderSandbox(t *testing.T, values string) (sandboxRender, error) {
 	r := sandboxRender{output: output}
 	for _, doc := range splitYAMLDocs(output) {
 		var d appsv1.Deployment
-		if yaml.Unmarshal([]byte(doc), &d) == nil && d.Kind == "Deployment" && d.Name == "ottoflow-agent-executor" {
+		if yaml.Unmarshal([]byte(doc), &d) == nil && d.Kind == kindDeployment && d.Name == "ottoflow-agent-executor" {
 			r.pod = d.Spec.Template.Spec
 		}
 		var cm corev1.ConfigMap
@@ -115,7 +119,7 @@ func TestAgentExecutorSandbox_On(t *testing.T) {
 	for _, want := range []string{
 		"--sandbox-openshell-endpoint=openshell.openshell.svc:8080",
 		"--sandbox-openshell-tls-dir=/etc/ottoflow/openshell-tls",
-		"--sandbox-executor-image=ghcr.io/example/agent-executor@" + sandboxDigest,
+		"--sandbox-executor-image=" + sandboxRepo + "@" + sandboxDigest,
 		"--sandbox-namespaces-config=/etc/ottoflow/sandbox/namespaces.yaml",
 		"--sandbox-max-concurrent-per-namespace=4",
 	} {
@@ -173,7 +177,7 @@ func TestAgentExecutorSandbox_RejectsInvalidValues(t *testing.T) {
 	cases := map[string]struct{ from, to, wantErr string }{
 		"no endpoint":    {"endpoint: openshell.openshell.svc:8080", "endpoint: \"\"", "openshell.endpoint is required"},
 		"no cert":        {"clientCertSecret: openshell-client", "clientCertSecret: \"\"", "clientCertSecret is required"},
-		"no repository":  {"repository: ghcr.io/example/agent-executor", "repository: \"\"", "executorImage.repository is required"},
+		"no repository":  {"repository: " + sandboxRepo, "repository: \"\"", "executorImage.repository is required"},
 		"tag not digest": {"digest: " + sandboxDigest, "digest: v1.0.0", "executorImage.digest must be"},
 		"bad access":     {"access: read-write", "access: write", "must be read-only, read-write, or full"},
 	}
