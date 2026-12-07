@@ -33,13 +33,26 @@ var agentConfigKeysReadByDefaultExecutor = map[string]struct{}{
 }
 
 // AgentValidator validates Agent resources.
-type AgentValidator struct{}
+type AgentValidator struct {
+	// SandboxEnabled admits executionMode sandbox; set when the agent-executor runs sandboxes.
+	SandboxEnabled bool
+}
 
 func (v *AgentValidator) ValidateCreate(ctx context.Context, a *ottoflowv1alpha1.Agent) (admission.Warnings, error) {
-	return validateAgentConfig(a), nil
+	return validateAgentConfig(a), v.validateAgentExecutionMode(a)
 }
 func (v *AgentValidator) ValidateUpdate(ctx context.Context, oldA, a *ottoflowv1alpha1.Agent) (admission.Warnings, error) {
-	return validateAgentConfig(a), nil
+	return validateAgentConfig(a), v.validateAgentExecutionMode(a)
+}
+
+// validateAgentExecutionMode rejects executionMode sandbox while sandbox mode is off, so an
+// Agent that asks for isolation never runs without it.
+func (v *AgentValidator) validateAgentExecutionMode(a *ottoflowv1alpha1.Agent) error {
+	if !v.SandboxEnabled && a != nil && a.Spec.ExecutionMode == ottoflowv1alpha1.AgentExecutionModeSandbox {
+		return fmt.Errorf("spec.executionMode %q is off in this installation (Helm: agentExecutor.sandbox.enabled); "+
+			"use %q or remove the field", ottoflowv1alpha1.AgentExecutionModeSandbox, ottoflowv1alpha1.AgentExecutionModeService)
+	}
+	return nil
 }
 
 // validateAgentConfig warns about an unsupported modelProvider, a non-empty spec.thinking on a

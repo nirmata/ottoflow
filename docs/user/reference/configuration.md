@@ -110,6 +110,7 @@ The controller is the main OttoFlow manager process (e.g. `controller` or `/ko-a
 | `--workflow-runner-pod-labels-part-of` | `WORKFLOW_RUNNER_POD_LABELS_PART_OF` | (empty) | Value for runner pod label `app.kubernetes.io/part-of` (default in code: `ottoflow`) |
 | `--workflow-runner-ttl-seconds-after-finished` | | `0` (= 3600) | Seconds before finished runner Jobs are deleted |
 | `--workflow-runner-llm-credentials-secret` | `WORKFLOW_RUNNER_LLM_CREDENTIALS_SECRET` | (empty) | Secret for LLM credential injection into runner Jobs; empty disables |
+| `--agent-sandbox-enabled` | | `false` | Admit Agents with `spec.executionMode: sandbox`. The chart sets it when `agentExecutor.sandbox.enabled` is true |
 | `--webhook-trigger-addr` | | (empty) | Address for the webhook-trigger HTTP server; empty disables |
 | `--event-trigger-allowed-source-namespaces` | `EVENT_TRIGGER_ALLOWED_SOURCE_NAMESPACES` | (empty) | Comma-separated Workflow namespaces whose event triggers may watch another namespace, all namespaces, a cluster-scoped kind, or a kind the API server cannot resolve. Empty limits every event trigger to its Workflow's own namespace (Helm `controller.eventTriggerAllowedSourceNamespaces`). Listing a namespace lets every Workflow in it watch any resource the controller can watch, in any namespace. List only namespaces whose Workflow authors you would trust with that read access |
 
@@ -161,6 +162,13 @@ The agent executor is the HTTPS service that runs agent steps on behalf of the w
 |------|---------|-------------|
 | `--tls-port` | `8443` | TLS server port |
 | `--agent-executor-caller-namespace` | `ottoflow` | Namespace for RBAC auth (SubjectAccessReview checks `callers.gate.ottoflow.nirmata.io/agent-executor-caller` in this namespace) |
+| `--standalone` | `false` | Run with no Kubernetes client, authentication, or TLS. The executor serves `POST /api/exec` on plain HTTP on `127.0.0.1`, and the request body carries the Agent and resolved MCP client configs. Reserved for agent sandboxes; see `docs/dev/PROPOSAL_AGENT_OPENSHELL.md`. |
+| `--standalone-port` | `8080` | Plain HTTP port on `127.0.0.1` when `--standalone` is set |
+| `--sandbox-openshell-endpoint` | (empty) | OpenShell gateway gRPC endpoint (`host:port`). Setting it turns on sandbox mode, which runs Agents with `spec.executionMode: sandbox` in OpenShell sandboxes and serves `/metrics` |
+| `--sandbox-openshell-tls-dir` | (empty) | Directory with the client certificate (`tls.crt`, `tls.key`) and the gateway CA (`ca.crt`) for OpenShell mTLS |
+| `--sandbox-executor-image` | (empty) | Image every sandbox runs, pinned by digest |
+| `--sandbox-namespaces-config` | (empty) | YAML file that maps namespaces to OpenShell workspaces and lists extra egress hosts per namespace |
+| `--sandbox-max-concurrent-per-namespace` | `10` | Maximum concurrent sandboxes per namespace; a call over the cap waits for a slot |
 | `-v` | `0` | klog verbosity level (e.g. `-v=2` for troubleshooting, `-v=4` for deep debugging). See [Logging](logging.md). |
 
 When `agentExecutor.llmCredentialsSecret` is set, the Secret is mounted at `/etc/ottoflow/llm-credentials` and a provider's API key is read from the file named after its variable (for example `ANTHROPIC_API_KEY`) on every agent call. Rotating the Secret therefore needs no restart; it is eventually consistent (up to the kubelet sync period plus cache propagation), not instant. A missing or blank file falls back to the environment variable; an unreadable file logs an error once and falls back; any other read error fails the step. For what happens to runs in flight, see [In-flight runs during a rotation](../tasks/installation.md#in-flight-runs-during-a-rotation).

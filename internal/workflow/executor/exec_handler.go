@@ -35,11 +35,19 @@ const nirmataProvider = "nirmata"
 // It does not use taskupdate.Manager and avoids O(N²) memory growth from accumulating task state.
 type ExecHandler struct {
 	agentExecutor *OttoFlowAgentExecutor
+	// sandbox runs Agents with executionMode sandbox; nil while sandbox mode is off.
+	sandbox *SandboxDispatcher
 }
 
 // NewExecHandler creates an ExecHandler backed by the given OttoFlowAgentExecutor.
 func NewExecHandler(agentExecutor *OttoFlowAgentExecutor) *ExecHandler {
 	return &ExecHandler{agentExecutor: agentExecutor}
+}
+
+// WithSandbox returns h with sandbox mode on, dispatching sandbox Agents to d.
+func (h *ExecHandler) WithSandbox(d *SandboxDispatcher) *ExecHandler {
+	h.sandbox = d
+	return h
 }
 
 // ServeHTTP handles POST /{namespace}/{agentName} (after /api/exec prefix is stripped).
@@ -57,17 +65,8 @@ func (h *ExecHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace, agentName := parts[0], parts[1]
 
-	// Decode request body (cap at 32 MiB to prevent memory exhaustion).
-	const maxBodyBytes = 32 << 20
-	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	var req ExecRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		code := http.StatusBadRequest
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			code = http.StatusRequestEntityTooLarge
-		}
-		writeExecError(w, "invalid request body: "+err.Error(), code)
+	if !decodeExecBody(w, r, &req) {
 		return
 	}
 
@@ -78,8 +77,48 @@ func (h *ExecHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate LLM credentials for Nirmata provider.
 	llmEnv := ParseLLMEnvHeader(r.Header.Get(XLLMEnvHeader))
+	if agentCRD.Spec.ExecutionMode == ottoflowv1alpha1.AgentExecutionModeSandbox {
+		if h.sandbox == nil {
+			writeExecError(w, fmt.Sprintf("agent %s/%s: spec.executionMode %q needs the agent-executor's sandbox mode, which is off",
+				namespace, agentName, ottoflowv1alpha1.AgentExecutionModeSandbox), http.StatusServiceUnavailable)
+			return
+		}
+		h.sandbox.serve(w, r, agentCRD, req, llmEnv)
+		return
+	}
+	serveAgentExec(w, r, h.agentExecutor.agentExecutor, agentCRD, namespace, req, llmEnv)
+}
+
+// decodeExecBody decodes the JSON request body into v, capped at 32 MiB to prevent memory
+// exhaustion. On failure it writes the error response and returns false.
+func decodeExecBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	const maxBodyBytes = 32 << 20
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		code := http.StatusBadRequest
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			code = http.StatusRequestEntityTooLarge
+		}
+		writeExecError(w, "invalid request body: "+err.Error(), code)
+		return false
+	}
+	return true
+}
+
+// serveAgentExec runs agentCRD with exec and writes the ExecResponse. Service and standalone
+// mode share it once each has the Agent in hand.
+func serveAgentExec(
+	w http.ResponseWriter,
+	r *http.Request,
+	exec agent.AgentExecutor,
+	agentCRD *ottoflowv1alpha1.Agent,
+	namespace string,
+	req ExecRequest,
+	llmEnv map[string]string,
+) {
+	// Validate LLM credentials for Nirmata provider.
 	provider := agentCRD.Spec.ModelProvider
 	if provider == "" {
 		// Empty is retained only for backward compatibility with Agent objects
@@ -111,7 +150,7 @@ func (h *ExecHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Execute agent and extract outputs.
-	response, tokenUsage, extractedOutputs, err := executeAndExtract(execCtx, h.agentExecutor.agentExecutor, agentCRD, req.Prompt, req.Context, namespace)
+	response, tokenUsage, extractedOutputs, err := executeAndExtract(execCtx, exec, agentCRD, req.Prompt, req.Context, namespace)
 	if err != nil {
 		writeExecError(w, "agent execution failed: "+err.Error()+secretAccessHint(err), http.StatusInternalServerError)
 		return

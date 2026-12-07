@@ -71,6 +71,17 @@ spec:
                   API keys are NOT read from here; they come from the agent-executor process
                   environment (OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, AZURE_OPENAI_API_KEY).
                 type: object
+              executionMode:
+                default: service
+                description: |-
+                  ExecutionMode selects where the agent runs.
+                  service runs it in the shared agent-executor Deployment.
+                  sandbox runs each execution in an isolated sandbox. It needs the agent-executor's
+                  sandbox mode; while that is off, admission rejects it and the agent run fails.
+                enum:
+                - service
+                - sandbox
+                type: string
               executorImage:
                 description: |-
                   ExecutorImage is a custom container image for agent execution

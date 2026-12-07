@@ -69,6 +69,15 @@ type AgentSpec struct {
 	// +optional
 	Thinking *AgentThinking `json:"thinking,omitempty"`
 
+	// ExecutionMode selects where the agent runs.
+	// service runs it in the shared agent-executor Deployment.
+	// sandbox runs each execution in an isolated sandbox. It needs the agent-executor's
+	// sandbox mode; while that is off, admission rejects it and the agent run fails.
+	// +kubebuilder:validation:Enum=service;sandbox
+	// +kubebuilder:default=service
+	// +optional
+	ExecutionMode AgentExecutionMode `json:"executionMode,omitempty"`
+
 	// ServiceAccount is the Kubernetes service account to use for agent execution
 	// Used for RBAC and authentication
 	// +optional
@@ -145,6 +154,16 @@ type OutputExtraction struct {
 	// +optional
 	Schema []byte `json:"schema,omitempty"`
 }
+
+// AgentExecutionMode is where an Agent runs.
+type AgentExecutionMode string
+
+const (
+	// AgentExecutionModeService runs the agent in the shared agent-executor Deployment.
+	AgentExecutionModeService AgentExecutionMode = "service"
+	// AgentExecutionModeSandbox runs each agent execution in an isolated sandbox.
+	AgentExecutionModeSandbox AgentExecutionMode = "sandbox"
+)
 
 // AgentThinking holds the Anthropic thinking settings. Each field is sent as set and
 // left off the request when unset, so the model's default applies. The Anthropic API
