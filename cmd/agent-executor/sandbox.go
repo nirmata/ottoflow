@@ -48,9 +48,12 @@ func (f *sandboxFlags) register(fs *flag.FlagSet) {
 
 func (f *sandboxFlags) enabled() bool { return f.endpoint != "" }
 
-func (f *sandboxFlags) dispatcher(k8sClient client.Client, clientset kubernetes.Interface) (*executor.SandboxDispatcher, error) {
+func (f *sandboxFlags) dispatcher(
+	k8sClient client.Client, clientset kubernetes.Interface,
+) (*executor.SandboxDispatcher, error) {
 	if f.tlsDir == "" || f.image == "" || f.namespacesCfg == "" {
-		return nil, errors.New("--sandbox-openshell-tls-dir, --sandbox-executor-image, and --sandbox-namespaces-config are required")
+		return nil, errors.New(
+			"--sandbox-openshell-tls-dir, --sandbox-executor-image, and --sandbox-namespaces-config are required")
 	}
 	if f.maxConcurrent < 1 {
 		return nil, errors.New("--sandbox-max-concurrent-per-namespace must be at least 1")

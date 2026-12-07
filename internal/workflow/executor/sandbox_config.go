@@ -85,8 +85,9 @@ func (c *SandboxNamespaces) Workspace(namespace string) (string, error) {
 
 // Hosts returns the extra egress hosts configured for namespace.
 func (c *SandboxNamespaces) Hosts(namespace string) []sandbox.Endpoint {
-	var out []sandbox.Endpoint
-	for _, h := range c.ExtraEgressHosts[namespace] {
+	hosts := c.ExtraEgressHosts[namespace]
+	out := make([]sandbox.Endpoint, 0, len(hosts))
+	for _, h := range hosts {
 		out = append(out, sandbox.Endpoint{Host: h.Host, Port: h.Port, Access: h.Access})
 	}
 	return out
