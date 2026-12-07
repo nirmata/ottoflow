@@ -394,9 +394,14 @@ func TestRunForwardsRequestOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := o.Run(ctx, p.Handle, RunRequest{Path: "/api/exec", ContentType: "application/json", Body: []byte(`{"x":1}`)})
+	ready := 0
+	resp, err := o.Run(ctx, p.Handle, RunRequest{Path: "/api/exec", ContentType: "application/json", Body: []byte(`{"x":1}`),
+		OnReady: func() { ready++ }})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if ready != 1 {
+		t.Errorf("OnReady calls = %d, want 1", ready)
 	}
 	if resp.StatusCode != http.StatusOK || string(resp.Body) != `{"echo":{"x":1},"path":"/api/exec"}` ||
 		resp.ContentType != "application/json" {

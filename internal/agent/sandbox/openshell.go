@@ -258,6 +258,9 @@ func (o *OpenShell) Run(ctx context.Context, h *Handle, req RunRequest) (*RunRes
 		osv1.WaitOptions{PollInterval: o.cfg.PollInterval}); err != nil {
 		return nil, fmt.Errorf("openshell: wait for sandbox %s: %w", h.Sandbox, err)
 	}
+	if req.OnReady != nil {
+		req.OnReady()
+	}
 
 	execCtx, cancelExec := context.WithCancel(ctx)
 	defer cancelExec()

@@ -46,6 +46,17 @@ type contextKey string
 
 const serviceAccountContextKey contextKey = "serviceAccount"
 
+// WithServiceAccount returns ctx carrying the authenticated caller's username.
+func WithServiceAccount(ctx context.Context, saName string) context.Context {
+	return context.WithValue(ctx, serviceAccountContextKey, saName)
+}
+
+// ServiceAccountFromContext returns the caller Middleware authenticated, or "" if none.
+func ServiceAccountFromContext(ctx context.Context) string {
+	s, _ := ctx.Value(serviceAccountContextKey).(string)
+	return s
+}
+
 // TokenReviewAndSARAuthenticator authenticates by validating the bearer token (TokenReview)
 // and then checking that the identity has a specific RBAC permission (SubjectAccessReview).
 // This allows operators to manage "who can call the agent executor" via Kubernetes RBAC
@@ -158,7 +169,6 @@ func (a *TokenReviewAndSARAuthenticator) Middleware(next http.Handler) http.Hand
 			http.Error(w, fmt.Sprintf("Unauthorized: %v", err), http.StatusUnauthorized)
 			return
 		}
-		ctx := context.WithValue(r.Context(), serviceAccountContextKey, saName)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		next.ServeHTTP(w, r.WithContext(WithServiceAccount(r.Context(), saName)))
 	})
 }

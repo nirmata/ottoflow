@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/kubernetes"
@@ -28,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	ottoflowv1alpha1 "github.com/nirmata/ottoflow/api/v1alpha1"
 	"github.com/nirmata/ottoflow/internal/agent"
@@ -78,6 +80,8 @@ func main() {
 			"request on plain HTTP on 127.0.0.1")
 	standalonePort := flag.Int("standalone-port", defaultStandalonePort,
 		"Plain HTTP port on 127.0.0.1 (only used when --standalone is set)")
+	var sb sandboxFlags
+	sb.register(flag.CommandLine)
 	flag.Parse()
 
 	// Route controller-runtime's root logger (used by certwatcher for cert-rotation
@@ -136,6 +140,15 @@ func main() {
 
 	// Register lightweight exec endpoint for internal Agent CRD calls.
 	execHandler := executor.NewExecHandler(agentExecutor)
+	if sb.enabled() {
+		dispatcher, err := sb.dispatcher(k8sClient, clientset)
+		if err != nil {
+			klog.Fatalf("Failed to set up sandbox mode: %v", err)
+		}
+		dispatcher.Start(ctx)
+		execHandler = execHandler.WithSandbox(dispatcher)
+		mux.Handle("/metrics", promhttp.HandlerFor(ctrlmetrics.Registry, promhttp.HandlerOpts{}))
+	}
 	mux.Handle("/api/exec/", authenticator.Middleware(http.StripPrefix("/api/exec", execHandler)))
 
 	// Register health checks (no authentication required)

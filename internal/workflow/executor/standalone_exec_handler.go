@@ -53,5 +53,10 @@ func (h *StandaloneExecHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 			klog.V(2).InfoS("Failed to close MCP clients", "agent", req.Agent.Name, "error", err)
 		}
 	}()
-	serveAgentExec(w, r, h.newAgentExecutor(mcpProvider), req.Agent, req.Agent.Namespace, req.ExecRequest)
+	llmEnv := ParseLLMEnvHeader(r.Header.Get(XLLMEnvHeader))
+	if len(req.LLMEnv) > 0 {
+		llmEnv = req.LLMEnv
+	}
+	r = r.WithContext(agent.WithLLMAPIKey(r.Context(), req.LLMAPIKey))
+	serveAgentExec(w, r, h.newAgentExecutor(mcpProvider), req.Agent, req.Agent.Namespace, req.ExecRequest, llmEnv)
 }

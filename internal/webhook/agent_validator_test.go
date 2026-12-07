@@ -165,15 +165,17 @@ func TestAgentValidatorExecutionMode(t *testing.T) {
 	tests := []struct {
 		name    string
 		mode    ottoflowv1alpha1.AgentExecutionMode
+		enabled bool
 		wantErr bool
 	}{
 		{name: "unset is allowed", mode: ""},
 		{name: "service is allowed", mode: ottoflowv1alpha1.AgentExecutionModeService},
-		{name: "sandbox is rejected", mode: ottoflowv1alpha1.AgentExecutionModeSandbox, wantErr: true},
+		{name: "sandbox is rejected while sandbox mode is off", mode: ottoflowv1alpha1.AgentExecutionModeSandbox, wantErr: true},
+		{name: "sandbox is allowed while sandbox mode is on", mode: ottoflowv1alpha1.AgentExecutionModeSandbox, enabled: true},
 	}
-	v := &AgentValidator{}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			v := &AgentValidator{SandboxEnabled: tt.enabled}
 			agent := agentWithConfig(nil)
 			agent.Spec.ExecutionMode = tt.mode
 
@@ -181,7 +183,7 @@ func TestAgentValidatorExecutionMode(t *testing.T) {
 			_, updateErr := v.ValidateUpdate(context.Background(), agentWithConfig(nil), agent)
 			for op, err := range map[string]error{"ValidateCreate": createErr, "ValidateUpdate": updateErr} {
 				if tt.wantErr {
-					if err == nil || !strings.Contains(err.Error(), `spec.executionMode "sandbox" is not supported yet`) {
+					if err == nil || !strings.Contains(err.Error(), `spec.executionMode "sandbox" is off in this installation`) {
 						t.Errorf("%s: got %v, want the sandbox rejection", op, err)
 					}
 				} else if err != nil {

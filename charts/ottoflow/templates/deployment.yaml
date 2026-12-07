@@ -90,6 +90,9 @@ spec:
         - --event-trigger-allowed-source-namespaces={{ join "," .Values.controller.eventTriggerAllowedSourceNamespaces }}
         {{- end }}
         - --workflow-runner-image={{ include "ottoflow.workflowRunnerImage" . }}
+        {{- if and .Values.agentExecutor.enabled .Values.agentExecutor.sandbox.enabled }}
+        - --agent-sandbox-enabled
+        {{- end }}
         - --workflow-runner-service-account={{ .Values.workflowRunner.serviceAccountName }}
         - --workflow-runner-cluster-role={{ include "ottoflow.workflowRunnerClusterRole" . }}
         {{- if .Values.rbac.create }}

@@ -97,6 +97,7 @@ func main() {
 	var serveA2AServiceAccount string
 	var serveA2AClusterRole string
 	var serveA2AAllowUnauthenticated bool
+	var agentSandboxEnabled bool
 
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -193,6 +194,8 @@ func main() {
 		"Shared ClusterRole the serve-a2a BYO pod's ServiceAccount is bound to (Helm-provisioned; "+
 			"the controller only creates a RoleBinding to it, never the ClusterRole itself). "+
 			"Default: ottoflow-serve-a2a.")
+	flag.BoolVar(&agentSandboxEnabled, "agent-sandbox-enabled", false,
+		"Admit Agents with spec.executionMode sandbox. Set it only when the agent-executor runs in sandbox mode.")
 	flag.BoolVar(&serveA2AAllowUnauthenticated, "serve-a2a-allow-unauthenticated", false,
 		"Turn OFF caller authentication on serve-a2a pods: anyone who can reach a pod can create WorkflowRuns. "+
 			"Default false (callers need a TokenReview-valid token and the invoke permission on "+
@@ -526,7 +529,7 @@ func main() {
 		Handler: admission.WithValidator(scheme, &ottowebhook.WorkflowRunValidator{}),
 	})
 	mgr.GetWebhookServer().Register(hookPathAgent, &ctrlwebhook.Admission{
-		Handler: admission.WithValidator(scheme, &ottowebhook.AgentValidator{}),
+		Handler: admission.WithValidator(scheme, &ottowebhook.AgentValidator{SandboxEnabled: agentSandboxEnabled}),
 	})
 	mgr.GetWebhookServer().Register(hookPathMCPServer, &ctrlwebhook.Admission{
 		Handler: admission.WithValidator(scheme, &ottowebhook.MCPServerValidator{}),

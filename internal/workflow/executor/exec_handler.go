@@ -35,11 +35,19 @@ const nirmataProvider = "nirmata"
 // It does not use taskupdate.Manager and avoids O(N²) memory growth from accumulating task state.
 type ExecHandler struct {
 	agentExecutor *OttoFlowAgentExecutor
+	// sandbox runs Agents with executionMode sandbox; nil while sandbox mode is off.
+	sandbox *SandboxDispatcher
 }
 
 // NewExecHandler creates an ExecHandler backed by the given OttoFlowAgentExecutor.
 func NewExecHandler(agentExecutor *OttoFlowAgentExecutor) *ExecHandler {
 	return &ExecHandler{agentExecutor: agentExecutor}
+}
+
+// WithSandbox returns h with sandbox mode on, dispatching sandbox Agents to d.
+func (h *ExecHandler) WithSandbox(d *SandboxDispatcher) *ExecHandler {
+	h.sandbox = d
+	return h
 }
 
 // ServeHTTP handles POST /{namespace}/{agentName} (after /api/exec prefix is stripped).
@@ -69,7 +77,17 @@ func (h *ExecHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	serveAgentExec(w, r, h.agentExecutor.agentExecutor, agentCRD, namespace, req)
+	llmEnv := ParseLLMEnvHeader(r.Header.Get(XLLMEnvHeader))
+	if agentCRD.Spec.ExecutionMode == ottoflowv1alpha1.AgentExecutionModeSandbox {
+		if h.sandbox == nil {
+			writeExecError(w, fmt.Sprintf("agent %s/%s: spec.executionMode %q needs the agent-executor's sandbox mode, which is off",
+				namespace, agentName, ottoflowv1alpha1.AgentExecutionModeSandbox), http.StatusServiceUnavailable)
+			return
+		}
+		h.sandbox.serve(w, r, agentCRD, req, llmEnv)
+		return
+	}
+	serveAgentExec(w, r, h.agentExecutor.agentExecutor, agentCRD, namespace, req, llmEnv)
 }
 
 // decodeExecBody decodes the JSON request body into v, capped at 32 MiB to prevent memory
@@ -98,9 +116,9 @@ func serveAgentExec(
 	agentCRD *ottoflowv1alpha1.Agent,
 	namespace string,
 	req ExecRequest,
+	llmEnv map[string]string,
 ) {
 	// Validate LLM credentials for Nirmata provider.
-	llmEnv := ParseLLMEnvHeader(r.Header.Get(XLLMEnvHeader))
 	provider := agentCRD.Spec.ModelProvider
 	if provider == "" {
 		// Empty is retained only for backward compatibility with Agent objects

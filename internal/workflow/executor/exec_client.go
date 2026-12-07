@@ -51,6 +51,13 @@ const XLLMEnvHeader = "X-LLM-Env"
 // MetadataKeyLLMEnv is the key for the LLM env map in request metadata.
 const MetadataKeyLLMEnv = "llmEnv"
 
+type execStepKey struct{}
+
+// withExecStep records the step name for the exec call's step header.
+func withExecStep(ctx context.Context, step string) context.Context {
+	return context.WithValue(ctx, execStepKey{}, step)
+}
+
 // testExecURLBase overrides the exec endpoint base URL for tests (empty in production).
 var testExecURLBase string
 
@@ -140,6 +147,11 @@ func (e *WorkflowExecutor) executeAgentViaExecHTTP(
 		return "", agent.AgentTokenUsage{}, nil, fmt.Errorf("creating exec request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set(HeaderWorkflowRunNamespace, workflowRun.Namespace)
+	httpReq.Header.Set(HeaderWorkflowRunName, workflowRun.Name)
+	if step, _ := ctx.Value(execStepKey{}).(string); step != "" {
+		httpReq.Header.Set(HeaderStep, step)
+	}
 
 	// Attach X-LLM-Env header with allowlisted env vars for credential forwarding.
 	envMap := buildLLMEnvMap(LLMEnvAllowlist)

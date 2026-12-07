@@ -82,6 +82,9 @@ type RunRequest struct {
 	Path        string
 	ContentType string
 	Body        []byte
+	// OnReady, if set, is called once the sandbox is ready, before the
+	// executor starts.
+	OnReady func()
 }
 
 // RunResponse is the executor's HTTP response.
