@@ -1,6 +1,7 @@
 {{- if .Values.agentExecutor.enabled }}
 {{- $tls := or .Values.agentExecutor.tls.internal.enabled .Values.agentExecutor.tls.secretName }}
 {{- $llmCredentials := .Values.agentExecutor.llmCredentialsSecret }}
+{{- $sandbox := .Values.agentExecutor.sandbox.enabled }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -21,6 +22,9 @@ spec:
     metadata:
       annotations:
         kubectl.kubernetes.io/default-container: agent-executor
+        {{- if $sandbox }}
+        checksum/sandbox-config: {{ include (print $.Template.BasePath "/agent-executor-sandbox-configmap.yaml") . | sha256sum }}
+        {{- end }}
         {{- with .Values.agentExecutor.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -63,12 +67,21 @@ spec:
         {{- end }}
         args:
         - --agent-executor-caller-namespace={{ .Values.agentExecutor.callerNamespace | default (include "ottoflow.namespace" .) }}
+        {{- if $sandbox }}
+        {{- with .Values.agentExecutor.sandbox }}
+        - --sandbox-openshell-endpoint={{ .openshell.endpoint }}
+        - --sandbox-openshell-tls-dir=/etc/ottoflow/openshell-tls
+        - --sandbox-executor-image={{ .executorImage.repository }}@{{ .executorImage.digest }}
+        - --sandbox-namespaces-config=/etc/ottoflow/sandbox/namespaces.yaml
+        - --sandbox-max-concurrent-per-namespace={{ .maxConcurrentPerNamespace }}
+        {{- end }}
+        {{- end }}
         {{- range .Values.agentExecutor.args }}
         - {{ . }}
         {{- end }}
         securityContext:
           {{- toYaml .Values.agentExecutor.securityContext | nindent 10 }}
-        {{- if or $tls $llmCredentials }}
+        {{- if or $tls $llmCredentials $sandbox }}
         volumeMounts:
         {{- if $tls }}
         - name: tls-certs
@@ -80,6 +93,14 @@ spec:
         # key file would never see a rotation.
         - name: llm-credentials
           mountPath: /etc/ottoflow/llm-credentials
+          readOnly: true
+        {{- end }}
+        {{- if $sandbox }}
+        - name: openshell-tls
+          mountPath: /etc/ottoflow/openshell-tls
+          readOnly: true
+        - name: sandbox-config
+          mountPath: /etc/ottoflow/sandbox
           readOnly: true
         {{- end }}
         {{- end }}
@@ -154,7 +175,7 @@ spec:
             cpu: 100m
             memory: 256Mi
         {{- end }}
-      {{- if or $tls $llmCredentials }}
+      {{- if or $tls $llmCredentials $sandbox }}
       volumes:
       {{- if $tls }}
       - name: tls-certs
@@ -167,6 +188,15 @@ spec:
           secretName: {{ $llmCredentials }}
           optional: true
           defaultMode: 0400
+      {{- end }}
+      {{- if $sandbox }}
+      - name: openshell-tls
+        secret:
+          secretName: {{ .Values.agentExecutor.sandbox.openshell.clientCertSecret }}
+          defaultMode: 0400
+      - name: sandbox-config
+        configMap:
+          name: {{ include "ottoflow.agentExecutor.fullname" . }}-sandbox
       {{- end }}
       {{- end }}
       {{- if .Values.agentExecutor.terminationGracePeriodSeconds }}

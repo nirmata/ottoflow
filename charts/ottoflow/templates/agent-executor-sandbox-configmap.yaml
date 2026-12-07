@@ -1,0 +1,33 @@
+{{- if and .Values.agentExecutor.enabled .Values.agentExecutor.sandbox.enabled }}
+{{- $sb := .Values.agentExecutor.sandbox }}
+{{- if not $sb.openshell.endpoint }}{{ fail "agentExecutor.sandbox.openshell.endpoint is required when agentExecutor.sandbox.enabled is true" }}{{ end }}
+{{- if not $sb.openshell.clientCertSecret }}{{ fail "agentExecutor.sandbox.openshell.clientCertSecret is required when agentExecutor.sandbox.enabled is true" }}{{ end }}
+{{- if not $sb.executorImage.repository }}{{ fail "agentExecutor.sandbox.executorImage.repository is required when agentExecutor.sandbox.enabled is true" }}{{ end }}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" ($sb.executorImage.digest | default "")) }}{{ fail "agentExecutor.sandbox.executorImage.digest must be sha256:<64 hex characters>" }}{{ end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ottoflow.agentExecutor.fullname" . }}-sandbox
+  namespace: {{ include "ottoflow.namespace" . }}
+  labels:
+    {{- include "ottoflow.agentExecutor.labels.n4" . }}
+data:
+  namespaces.yaml: |
+    sameNameWorkspaces: {{ $sb.workspaces.sameName }}
+    workspaces:
+      {{- range $ns, $ws := $sb.workspaces.namespaces }}
+      {{ $ns | quote }}: {{ $ws | quote }}
+      {{- end }}
+    extraEgressHosts:
+      {{- range $ns, $hosts := $sb.extraEgressHosts }}
+      {{ $ns | quote }}:
+      {{- range $hosts }}
+      {{- $access := .access | default "read-only" }}
+      {{- if not (has $access (list "read-only" "read-write" "full")) }}{{ fail (printf "agentExecutor.sandbox.extraEgressHosts.%s: access %q must be read-only, read-write, or full" $ns $access) }}{{ end }}
+      {{- if not .host }}{{ fail (printf "agentExecutor.sandbox.extraEgressHosts.%s: every entry needs a host" $ns) }}{{ end }}
+      - host: {{ .host | quote }}
+        port: {{ .port | default 443 }}
+        access: {{ $access }}
+      {{- end }}
+      {{- end }}
+{{- end }}
