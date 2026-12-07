@@ -17,8 +17,10 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -142,5 +144,28 @@ func TestCreateTLSServerServesRotatedCert(t *testing.T) {
 
 	if got := servedSerial(); got.Cmp(big.NewInt(2002)) != 0 {
 		t.Fatalf("after rotation: served serial = %s, want 2002 (rotated cert not served)", got)
+	}
+}
+
+func TestCreateStandaloneServer(t *testing.T) {
+	srv := createStandaloneServer(8080)
+	if srv.Addr != "127.0.0.1:8080" {
+		t.Errorf("Addr = %q, want loopback 127.0.0.1:8080", srv.Addr)
+	}
+	if srv.TLSConfig != nil {
+		t.Error("TLSConfig is set; standalone mode serves plain HTTP")
+	}
+
+	// A request with no agent reaches the standalone handler, with no authentication in front.
+	rr := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/exec", strings.NewReader(`{"prompt":"hi"}`)))
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "must include agent") {
+		t.Errorf("POST /api/exec = %d %q, want 400 from the standalone handler", rr.Code, rr.Body.String())
+	}
+
+	rr = httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, healthzPath, nil))
+	if rr.Code != http.StatusOK {
+		t.Errorf("GET %s = %d, want 200", healthzPath, rr.Code)
 	}
 }

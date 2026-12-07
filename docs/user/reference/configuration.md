@@ -161,6 +161,8 @@ The agent executor is the HTTPS service that runs agent steps on behalf of the w
 |------|---------|-------------|
 | `--tls-port` | `8443` | TLS server port |
 | `--agent-executor-caller-namespace` | `ottoflow` | Namespace for RBAC auth (SubjectAccessReview checks `callers.gate.ottoflow.nirmata.io/agent-executor-caller` in this namespace) |
+| `--standalone` | `false` | Run with no Kubernetes client, authentication, or TLS. The executor serves `POST /api/exec` on plain HTTP on `127.0.0.1`, and the request body carries the Agent and resolved MCP client configs. Reserved for agent sandboxes; see `docs/dev/PROPOSAL_AGENT_OPENSHELL.md`. |
+| `--standalone-port` | `8080` | Plain HTTP port on `127.0.0.1` when `--standalone` is set |
 | `-v` | `0` | klog verbosity level (e.g. `-v=2` for troubleshooting, `-v=4` for deep debugging). See [Logging](logging.md). |
 
 When `agentExecutor.llmCredentialsSecret` is set, the Secret is mounted at `/etc/ottoflow/llm-credentials` and a provider's API key is read from the file named after its variable (for example `ANTHROPIC_API_KEY`) on every agent call. Rotating the Secret therefore needs no restart; it is eventually consistent (up to the kubelet sync period plus cache propagation), not instant. A missing or blank file falls back to the environment variable; an unreadable file logs an error once and falls back; any other read error fails the step. For what happens to runs in flight, see [In-flight runs during a rotation](../tasks/installation.md#in-flight-runs-during-a-rotation).
