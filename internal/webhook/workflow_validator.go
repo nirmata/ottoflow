@@ -91,6 +91,9 @@ func (v *WorkflowValidator) validate(ctx context.Context, w *ottoflowv1alpha1.Wo
 	if err := validateWebhookTriggers(w); err != nil {
 		return nil, err
 	}
+	if err := validateEventTriggerFor(w); err != nil {
+		return nil, err
+	}
 	// Structural validation — runs regardless of whether a k8s client is available
 	for _, step := range w.Spec.Steps {
 		if err := validateStepExclusiveAction(step.Name, step); err != nil {
@@ -288,6 +291,24 @@ func validateWaitForCallback(stepName string, wfc *ottoflowv1alpha1.WaitForCallb
 	}
 	if _, err := time.ParseDuration(wfc.Timeout); err != nil {
 		return fmt.Errorf("workflow step %q: waitForCallback.timeout %q is not a valid duration: %v", stepName, wfc.Timeout, err)
+	}
+	return nil
+}
+
+// validateEventTriggerFor checks event trigger `for`: it must be positive and needs a celFilter,
+// since without one there is no condition to hold. Any positive duration is allowed.
+func validateEventTriggerFor(w *ottoflowv1alpha1.Workflow) error {
+	for i, t := range w.Spec.Triggers {
+		if t.Event == nil || t.Event.For == nil {
+			continue
+		}
+		path := field.NewPath("spec", "triggers").Index(i).Child("event", "for")
+		if t.Event.For.Duration <= 0 {
+			return field.Invalid(path, t.Event.For.Duration.String(), "for must be a positive duration")
+		}
+		if t.Event.CELFilter == "" {
+			return field.Invalid(path, t.Event.For.Duration.String(), "for requires celFilter: it is the condition that must hold for the duration")
+		}
 	}
 	return nil
 }
