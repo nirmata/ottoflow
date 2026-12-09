@@ -998,6 +998,19 @@ type EventTrigger struct {
 	// the Workflow to bound overall run volume for that case.
 	// +optional
 	DedupWindow *metav1.Duration `json:"dedupWindow,omitempty"`
+
+	// For requires CELFilter to hold for an object continuously for this long before a
+	// WorkflowRun is created, like the `for` clause of a Prometheus alerting rule.
+	// The clock starts at the first matching event for an object and is cancelled when a
+	// later event for it fails the filter or the object is deleted. When it expires, the
+	// object is re-read from the API server and the filter re-checked before the run is
+	// created; inputMapping is evaluated against that fresh object.
+	// Requires celFilter. Any positive duration is accepted (e.g. "5m", "2h").
+	// The clock is in-memory: a controller restart or leader change restarts it.
+	// Example: for: 5m with celFilter on CrashLoopBackOff fires only for Pods that have
+	// been crash-looping for at least 5 minutes.
+	// +optional
+	For *metav1.Duration `json:"for,omitempty"`
 }
 
 // EventResource defines a resource type to watch for events

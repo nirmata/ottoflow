@@ -23,6 +23,7 @@ import (
 
 	celgo "github.com/google/cel-go/cel"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -37,12 +38,12 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	ottoflowv1alpha1 "github.com/nirmata/ottoflow/api/v1alpha1"
 	"github.com/nirmata/ottoflow/internal/logging"
-	"github.com/nirmata/ottoflow/internal/metrics"
 )
 
 // getObjectKind extracts the Kind from an object, handling cases where TypeMeta might not be set
@@ -163,6 +164,18 @@ type TriggerManager struct {
 	// Workflow namespaces allowed to watch other or all namespaces.
 	eventTriggerAllowedNamespaces []string
 	ledger                        *runLedger
+	// pendingMu guards pendingState, written by watch goroutines and `for` timer callbacks.
+	// Outer key is triggerKey; inner key is the object key (UID, else namespace/name).
+	pendingMu    sync.Mutex
+	pendingState map[string]map[string]*pendingEntry
+	// clock drives `for` timers; a fake clock is injected in tests.
+	clock clock.WithDelayedExecution
+}
+
+// pendingEntry is an object whose celFilter matched and that is waiting out EventTrigger.For.
+type pendingEntry struct {
+	timer  clock.Timer
+	latest *unstructured.Unstructured // last matching snapshot; used if the re-read at fire time fails transiently
 }
 
 // SetEventTriggerAllowedNamespaces sets the Workflow namespaces exempt from the event-trigger watch scope.
@@ -214,6 +227,8 @@ func NewTriggerManager(client client.Client, scheme *runtime.Scheme, scheduler *
 		triggerCELEnv:    celEnv,
 		dedupState:       make(map[string]map[string]dedupEntry),
 		ledger:           ledgerFor(scheduler),
+		pendingState:     make(map[string]map[string]*pendingEntry),
+		clock:            clock.RealClock{},
 	}
 }
 
@@ -252,6 +267,8 @@ func NewTriggerManagerWithConfig(client client.Client, scheme *runtime.Scheme, c
 		triggerCELEnv:    celEnv,
 		dedupState:       make(map[string]map[string]dedupEntry),
 		ledger:           ledgerFor(scheduler),
+		pendingState:     make(map[string]map[string]*pendingEntry),
+		clock:            clock.RealClock{},
 	}, nil
 }
 
@@ -382,6 +399,12 @@ func (tm *TriggerManager) registerEventTrigger(ctx context.Context, key string, 
 	// Use prefix matching — watchers are stored under resource-specific keys
 	// (key + "-resource-N"), not the bare event key.
 	tm.stopWatchersForKey(key)
+
+	// Reconcile re-registers on every Workflow event. Keep running `for` clocks unless
+	// the trigger itself changed, otherwise any unrelated Workflow update would reset them.
+	if old, ok := tm.eventSpecMap[key]; !ok || !equality.Semantic.DeepEqual(old, eventSpec) {
+		tm.clearPending(key)
+	}
 
 	// Store workflow and event spec for this trigger
 	tm.eventWorkflowMap[key] = workflow
@@ -613,14 +636,8 @@ func (tm *TriggerManager) watchEvents(ctx context.Context, eventKey string, work
 
 			// Create WorkflowRun from event — use eventKey (not the resource-specific key)
 			// so dedup state is scoped to the trigger and cleaned up by unregisterEventTrigger.
-			if err := tm.CreateWorkflowRunFromEvent(ctx, eventKey, workflow, eventSpec, unstruct, event.Type); err != nil {
-				msg := "WorkflowRun created but its status update failed"
-				if !errors.Is(err, errStatusUpdateAfterCreate) {
-					msg = "failed to create WorkflowRun from event"
-					metrics.WorkflowTriggerEventsDroppedTotal.WithLabelValues(workflow.Name, workflow.Namespace, dropReasonAPIError).Inc()
-				}
-				logger.Error(err, msg, logging.KeyWorkflow, workflow.Name, logging.KeyNamespace, workflow.Namespace, "event", event.Type, "object", client.ObjectKeyFromObject(unstruct))
-			}
+			err := tm.CreateWorkflowRunFromEvent(ctx, eventKey, workflow, eventSpec, unstruct, event.Type)
+			logCreateErr(ctx, err, workflow, unstruct, event.Type)
 		}
 	}
 }
@@ -653,6 +670,7 @@ func (tm *TriggerManager) unregisterEventTrigger(key string) {
 
 	delete(tm.eventWorkflowMap, key)
 	delete(tm.eventSpecMap, key)
+	tm.clearPending(key)
 
 	tm.dedupMu.Lock()
 	delete(tm.dedupState, key)
@@ -703,7 +721,6 @@ func buildWorkflowRun(
 // CreateWorkflowRunFromEvent creates a WorkflowRun from an event trigger.
 // triggerKey uniquely identifies the (workflow, trigger index) pair and scopes dedup state.
 func (tm *TriggerManager) CreateWorkflowRunFromEvent(ctx context.Context, triggerKey string, workflow *ottoflowv1alpha1.Workflow, eventSpec *ottoflowv1alpha1.EventTrigger, eventObject *unstructured.Unstructured, eventType watch.EventType) error {
-	logger := log.FromContext(ctx)
 	objectData := eventObject.Object
 
 	// Never trigger on OttoFlow's own runner Jobs/Pods: a trigger watching the same
@@ -719,6 +736,14 @@ func (tm *TriggerManager) CreateWorkflowRunFromEvent(ctx context.Context, trigge
 	// unbounded way.
 	if isOwnWorkflowRun(eventObject, workflow) {
 		return nil
+	}
+
+	holdFor := eventSpec.For != nil && eventSpec.For.Duration > 0
+
+	// A deleted object can no longer satisfy a `for` condition: stop its clock whatever
+	// the trigger's operations are.
+	if holdFor && eventType == watch.Deleted {
+		tm.cancelPending(triggerKey, eventObjectKey(eventObject))
 	}
 
 	// Check if operation matches
@@ -738,18 +763,54 @@ func (tm *TriggerManager) CreateWorkflowRunFromEvent(ctx context.Context, trigge
 	}
 
 	// Apply celFilter: drop the event if the expression returns false or errors.
-	if eventSpec.CELFilter != "" {
-		result, err := tm.evaluateTriggerCEL(eventSpec.CELFilter, objectData)
-		if err != nil {
-			logger.V(1).Info("celFilter eval error — dropping event",
-				"filter", eventSpec.CELFilter, "err", err,
-				logging.KeyWorkflow, workflow.Name)
-			return nil
+	if !tm.celFilterMatches(ctx, workflow, eventSpec, objectData) {
+		if holdFor {
+			// The condition broke before `for` elapsed: the clock starts over next time.
+			tm.cancelPending(triggerKey, eventObjectKey(eventObject))
 		}
-		if matched, ok := result.(bool); !ok || !matched {
-			return nil
-		}
+		return nil
 	}
+
+	if holdFor {
+		tm.armPending(ctx, triggerKey, workflow, eventSpec, eventObject)
+		return nil
+	}
+
+	return tm.createRunForMatchedObject(ctx, triggerKey, workflow, eventSpec, eventObject)
+}
+
+// celFilterMatches reports whether the trigger's celFilter accepts objectData. An empty filter
+// matches; an evaluation error or a non-bool result does not.
+func (tm *TriggerManager) celFilterMatches(ctx context.Context, workflow *ottoflowv1alpha1.Workflow, eventSpec *ottoflowv1alpha1.EventTrigger, objectData map[string]interface{}) bool {
+	if eventSpec.CELFilter == "" {
+		return true
+	}
+	result, err := tm.evaluateTriggerCEL(eventSpec.CELFilter, objectData)
+	if err != nil {
+		log.FromContext(ctx).V(1).Info("celFilter eval error — dropping event",
+			"filter", eventSpec.CELFilter, "err", err,
+			logging.KeyWorkflow, workflow.Name)
+		return false
+	}
+	matched, ok := result.(bool)
+	return ok && matched
+}
+
+// eventObjectKey keys per-object trigger state (dedup, `for` clocks) by UID when available:
+// a resource deleted and recreated with the same namespace/name gets a new UID, so the new
+// instance isn't mistaken for the old one. Falls back to namespace/name for objects with no UID.
+func eventObjectKey(obj *unstructured.Unstructured) string {
+	if uid := string(obj.GetUID()); uid != "" {
+		return uid
+	}
+	return obj.GetNamespace() + "/" + obj.GetName()
+}
+
+// createRunForMatchedObject runs the part of CreateWorkflowRunFromEvent after the guards,
+// operation check and celFilter have passed: inputMapping, dedup, MaxConcurrentRuns, Create.
+func (tm *TriggerManager) createRunForMatchedObject(ctx context.Context, triggerKey string, workflow *ottoflowv1alpha1.Workflow, eventSpec *ottoflowv1alpha1.EventTrigger, eventObject *unstructured.Unstructured) error {
+	logger := log.FromContext(ctx)
+	objectData := eventObject.Object
 
 	// Evaluate inputMapping: replace the stub with real CEL evaluation.
 	inputValues := make(map[string]string)
@@ -777,15 +838,8 @@ func (tm *TriggerManager) CreateWorkflowRunFromEvent(ctx context.Context, trigge
 		currentDedupKey = autoDetectDedupKey(objectData)
 	}
 
-	// Key dedup state by UID when available: a resource deleted and recreated with
-	// the same namespace/name gets a new UID, so the new instance isn't mistaken
-	// for the old one still inside the dedup window. Fall back to namespace/name
-	// for objects with no UID (shouldn't happen for real watch events, but keeps
-	// this defensive).
-	objKey := string(eventObject.GetUID())
-	if objKey == "" {
-		objKey = eventObject.GetNamespace() + "/" + eventObject.GetName()
-	}
+	// Key dedup state by UID when available (see eventObjectKey).
+	objKey := eventObjectKey(eventObject)
 
 	tm.dedupMu.Lock()
 	entry := tm.dedupState[triggerKey][objKey]
