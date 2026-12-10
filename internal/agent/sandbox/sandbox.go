@@ -73,9 +73,14 @@ type PrepareRequest struct {
 type Prepared struct {
 	Handle *Handle
 	// Placeholders maps each Credential.Key to the opaque string the
-	// sandbox sends in place of the credential's value.
+	// sandbox sends in place of the credential's value. It may be an EnvRef,
+	// which the executor replaces with that variable from its environment.
 	Placeholders map[string]string
 }
+
+// EnvRef returns the reference to environment variable name that a placeholder
+// may be: ${name}.
+func EnvRef(name string) string { return "${" + name + "}" }
 
 // RunRequest is the HTTP request forwarded to the executor in the sandbox.
 type RunRequest struct {

@@ -315,7 +315,7 @@ func TestPrepareCreatesProfilesAndProviders(t *testing.T) {
 	if len(name) != 19 || !strings.HasPrefix(name, "of-") {
 		t.Fatalf("sandbox name %q: want of- prefix and 19 characters", name)
 	}
-	want := map[string]string{"llm": "openshell:resolve:env:OF_CRED_0", "mcp": "openshell:resolve:env:OF_CRED_1"}
+	want := map[string]string{"llm": "${OF_CRED_0}", "mcp": "${OF_CRED_1}"}
 	for k, v := range want {
 		if p.Placeholders[k] != v {
 			t.Errorf("placeholder %s = %q, want %q", k, p.Placeholders[k], v)
@@ -334,6 +334,11 @@ func TestPrepareCreatesProfilesAndProviders(t *testing.T) {
 	cred := prof.GetCredentials()[0]
 	if cred.GetAuthStyle() != "header" || cred.GetHeaderName() != "x-api-key" || cred.GetEnvVars()[0] != "OF_CRED_0" {
 		t.Errorf("credential = %v", cred)
+	}
+	// The gateway rejects a bearer credential with no header name.
+	bearer := f.profiles[name+"-1"].GetCredentials()[0]
+	if bearer.GetAuthStyle() != "bearer" || bearer.GetHeaderName() != "Authorization" {
+		t.Errorf("bearer credential = %v", bearer)
 	}
 	ep := prof.GetEndpoints()[0]
 	if ep.GetHost() != "api.anthropic.com" || ep.GetPort() != 443 || ep.GetProtocol() != "rest" ||
@@ -419,6 +424,11 @@ func TestRunForwardsRequestOnce(t *testing.T) {
 	spec := f.created[0].GetSpec()
 	if spec.GetTemplate().GetImage() != "executor:test" || !slices.Equal(spec.GetProviders(), p.Handle.Providers) {
 		t.Errorf("spec = %v", spec)
+	}
+	// The sandbox may read the executor's directory, which OpenShell's default policy omits.
+	if fs := spec.GetPolicy().GetFilesystem(); !slices.Contains(fs.GetReadOnly(), "/") ||
+		!slices.Contains(fs.GetReadOnly(), "/usr") || !slices.Contains(fs.GetReadWrite(), "/tmp") {
+		t.Errorf("filesystem policy = %v", fs)
 	}
 	rule := spec.GetPolicy().GetNetworkPolicies()["hosts"]
 	if len(rule.GetEndpoints()) != 1 || rule.GetEndpoints()[0].GetHost() != "pypi.org" ||

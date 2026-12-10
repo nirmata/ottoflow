@@ -17,6 +17,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,10 +36,7 @@ const (
 	OrphanMinAge = 5 * time.Minute
 
 	// maxSandboxName is OpenShell's sandbox name limit.
-	maxSandboxName = 19
-	// placeholderPrefix is the form the OpenShell proxy resolves to the
-	// provider value of the named environment variable.
-	placeholderPrefix   = "openshell:resolve:env:"
+	maxSandboxName      = 19
 	createdAtAnnotation = "ottoflow.nirmata.io/created-at"
 	healthzPath         = "/healthz"
 	stderrTail          = 4096
@@ -139,14 +138,19 @@ func (o *OpenShell) Prepare(ctx context.Context, req PrepareRequest) (*Prepared,
 		if err != nil {
 			return out, fmt.Errorf("openshell: create provider %s: %w", id, err)
 		}
-		out.Placeholders[c.Key] = placeholderPrefix + env
+		// The sandbox environment holds the proxy's placeholder for the credential, whose form
+		// carries a per-sandbox revision, so the executor reads it from there.
+		out.Placeholders[c.Key] = EnvRef(env)
 	}
 	return out, nil
 }
 
 func (o *OpenShell) profile(id, env string, c Credential) (osv1.ProviderProfile, error) {
+	header := c.HeaderName
 	switch c.AuthStyle {
 	case AuthBearer:
+		// OpenShell requires the header name for bearer credentials too.
+		header = "Authorization"
 	case AuthHeader:
 		if c.HeaderName == "" {
 			return osv1.ProviderProfile{}, fmt.Errorf("openshell: credential %q: header name is required", c.Key)
@@ -174,7 +178,7 @@ func (o *OpenShell) profile(id, env string, c Credential) (osv1.ProviderProfile,
 			EnvVars:    []string{env},
 			Required:   true,
 			AuthStyle:  string(c.AuthStyle),
-			HeaderName: c.HeaderName,
+			HeaderName: header,
 		}},
 		Endpoints:   eps,
 		Binaries:    o.binaries(),
@@ -239,6 +243,10 @@ func (o *OpenShell) Run(ctx context.Context, h *Handle, req RunRequest) (*RunRes
 	spec := &osv1.SandboxSpec{
 		Template:  &osv1.SandboxTemplate{Image: o.cfg.Image},
 		Providers: h.Providers,
+		Policy: &osv1.SandboxPolicy{
+			Filesystem: o.filesystemPolicy(),
+			Landlock:   &osv1.LandlockPolicy{Compatibility: "best_effort"},
+		},
 	}
 	if len(h.Hosts) > 0 {
 		rule := osv1.NetworkPolicyRule{Name: "hosts", Binaries: o.policyBinaries()}
@@ -249,7 +257,7 @@ func (o *OpenShell) Run(ctx context.Context, h *Handle, req RunRequest) (*RunRes
 			}
 			rule.Endpoints = append(rule.Endpoints, nep)
 		}
-		spec.Policy = &osv1.SandboxPolicy{NetworkPolicies: map[string]osv1.NetworkPolicyRule{"hosts": rule}}
+		spec.Policy.NetworkPolicies = map[string]osv1.NetworkPolicyRule{"hosts": rule}
 	}
 	if _, err := o.client.Sandboxes().Create(ctx, h.Workspace, h.Sandbox, spec); err != nil {
 		return nil, fmt.Errorf("openshell: create sandbox %s: %w", h.Sandbox, err)
@@ -279,6 +287,20 @@ func (o *OpenShell) Run(ctx context.Context, h *Handle, req RunRequest) (*RunRes
 		return nil, fmt.Errorf("openshell: forward request to %s: %w", h.Sandbox, err)
 	}
 	return resp, nil
+}
+
+// filesystemPolicy is OpenShell's default filesystem policy plus read access to the directory
+// of the command, which the default denies when the image keeps it elsewhere (ko uses /ko-app).
+func (o *OpenShell) filesystemPolicy() *osv1.FilesystemPolicy {
+	readOnly := []string{"/bin", "/usr", "/lib", "/proc", "/dev/urandom", "/etc", "/var/log"}
+	if dir := path.Dir(o.cfg.Command[0]); !slices.Contains(readOnly, dir) {
+		readOnly = append(readOnly, dir)
+	}
+	return &osv1.FilesystemPolicy{
+		IncludeWorkdir: true,
+		ReadOnly:       readOnly,
+		ReadWrite:      []string{"/tmp", "/dev/null"},
+	}
 }
 
 func (o *OpenShell) policyBinaries() []osv1.PolicyNetworkBinary {
