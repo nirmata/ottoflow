@@ -16,9 +16,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/kubectl-ai/gollm"
+	"github.com/GoogleCloudPlatform/kubectl-ai/pkg/mcp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -60,6 +62,34 @@ func TestStandaloneExecHandlerUsesResolvedLLMAPIKey(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/exec", bytes.NewReader(body)))
 	if key != "ph:llm" {
 		t.Errorf("LLM client got API key %q, want the placeholder", key)
+	}
+}
+
+func TestExpandEnvRefs(t *testing.T) {
+	env := map[string]string{"OF_CRED_0": "openshell:resolve:env:v1_OF_CRED_0", "OF_CRED_1": "ph-1"}
+	lookup := func(k string) (string, bool) { v, ok := env[k]; return v, ok }
+	req := ResolvedExecRequest{
+		LLMAPIKey: "${OF_CRED_0}",
+		LLMEnv:    map[string]string{"NIRMATA_LLM_TOKEN": "${OF_CRED_1}", "NIRMATA_URL": "https://x/${OF_CRED_1}"},
+		MCPServers: map[string]mcp.ClientConfig{
+			"s": {Auth: &mcp.AuthConfig{Type: "bearer", Token: "${OF_CRED_1}"}, Headers: map[string]string{"Authorization": "${OF_CRED_0}"}},
+		},
+	}
+	if err := expandEnvRefs(&req, lookup); err != nil {
+		t.Fatal(err)
+	}
+	if req.LLMAPIKey != env["OF_CRED_0"] || req.LLMEnv["NIRMATA_LLM_TOKEN"] != "ph-1" ||
+		req.MCPServers["s"].Auth.Token != "ph-1" || req.MCPServers["s"].Headers["Authorization"] != env["OF_CRED_0"] {
+		t.Errorf("expanded request = %+v", req)
+	}
+	// Only a whole-value reference is expanded.
+	if req.LLMEnv["NIRMATA_URL"] != "https://x/${OF_CRED_1}" {
+		t.Errorf("NIRMATA_URL = %q", req.LLMEnv["NIRMATA_URL"])
+	}
+
+	missing := ResolvedExecRequest{LLMAPIKey: "${OF_CRED_9}"}
+	if err := expandEnvRefs(&missing, lookup); err == nil || !strings.Contains(err.Error(), "OF_CRED_9") {
+		t.Errorf("err = %v, want an unset-variable error", err)
 	}
 }
 
