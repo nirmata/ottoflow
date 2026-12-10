@@ -46,7 +46,9 @@ type AgentSpec struct {
 	// ModelProvider is the LLM provider to use. This field is required.
 	// Options: nirmata, openai, anthropic, azure-openai, google, gemini, local
 	// azure-openai is accepted but not supported (no multi-turn tool use).
-	// +kubebuilder:validation:Enum=nirmata;openai;anthropic;azure-openai;google;gemini;local
+	// mock is for tests: it answers without calling an LLM, and the agent-executor refuses it
+	// unless started with --enable-mock-llm.
+	// +kubebuilder:validation:Enum=nirmata;openai;anthropic;azure-openai;google;gemini;local;mock
 	// +kubebuilder:validation:Required
 	ModelProvider string `json:"modelProvider"`
 

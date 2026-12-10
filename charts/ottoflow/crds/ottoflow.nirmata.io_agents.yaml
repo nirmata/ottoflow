@@ -104,6 +104,8 @@ spec:
                   ModelProvider is the LLM provider to use. This field is required.
                   Options: nirmata, openai, anthropic, azure-openai, google, gemini, local
                   azure-openai is accepted but not supported (no multi-turn tool use).
+                  mock is for tests: it answers without calling an LLM, and the agent-executor refuses it
+                  unless started with --enable-mock-llm.
                 enum:
                 - nirmata
                 - openai
@@ -112,6 +114,7 @@ spec:
                 - google
                 - gemini
                 - local
+                - mock
                 type: string
               outputExtraction:
                 description: OutputExtraction defines how to extract outputs from

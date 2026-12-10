@@ -164,6 +164,9 @@ func (e *DefaultAgentExecutor) ExecuteAgent(ctx context.Context, agentCRD *ottof
 // createLLMClient creates an LLM client based on the provider.
 func (e *DefaultAgentExecutor) createLLMClient(ctx context.Context, agentCRD *ottoflowv1alpha1.Agent) (gollm.Client, error) {
 	provider := agentCRD.Spec.ModelProvider
+	if provider == providerMock {
+		return newMockLLMClient()
+	}
 
 	providerID := e.mapProviderToID(provider)
 	if providerID == "" {

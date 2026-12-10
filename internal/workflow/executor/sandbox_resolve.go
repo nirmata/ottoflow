@@ -40,6 +40,9 @@ var sandboxLLMEndpoints = map[string]sandboxLLMEndpoint{
 	"gemini":    {host: "generativelanguage.googleapis.com", header: "x-goog-api-key"},
 }
 
+// mockProvider is the test-only provider that answers in-process; see agent.SetMockLLMEnabled.
+const mockProvider = "mock"
+
 // sandboxLLMEnvTokens are the X-LLM-Env keys that hold per-run credentials for the nirmata
 // provider. They go to NIRMATA_URL's host as bearer tokens.
 var sandboxLLMEnvTokens = []string{"NIRMATA_LLM_TOKEN", "NIRMATA_LLM_SERVICEACCOUNT_TOKEN", "NIRMATA_LLM_APIKEY"}
@@ -110,6 +113,10 @@ func (s *sandboxRequest) resolveLLM(llmAPIKey func(string) (string, error)) erro
 	provider := a.Spec.ModelProvider
 	if provider == "" || provider == nirmataProvider {
 		return s.resolveLLMEnvTokens()
+	}
+	if provider == mockProvider {
+		// The mock answers in-process, so it needs no credential or egress.
+		return nil
 	}
 	ep, ok := sandboxLLMEndpoints[provider]
 	if !ok {

@@ -499,6 +499,23 @@ func TestSandboxDispatchPerRunTokens(t *testing.T) {
 	}
 }
 
+func TestSandboxDispatchMockProviderNeedsNoCredentialOrEgress(t *testing.T) {
+	a := sandboxAgent("team-a")
+	a.Spec.ModelProvider = "mock"
+	f := newSandboxFixture(t, defaultNamespaces(), 10, a)
+	f.dispatcher.llmAPIKey = func(string) (string, error) {
+		t.Error("the mock provider read an LLM API key")
+		return "", nil
+	}
+	w := f.call(context.Background(), "team-a", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("response = %d %s", w.Code, w.Body)
+	}
+	if p := f.backend.prepares[0]; len(p.Credentials) != 0 || len(p.Hosts) != 0 {
+		t.Errorf("credentials = %+v, hosts = %+v; want none", p.Credentials, p.Hosts)
+	}
+}
+
 func TestSandboxDispatchTakesSlotBeforeSetup(t *testing.T) {
 	f := newSandboxFixture(t, defaultNamespaces(), 1, sandboxAgent("team-a"))
 	f.backend.block = make(chan struct{})

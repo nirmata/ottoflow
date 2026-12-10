@@ -49,7 +49,7 @@ func (f *sandboxFlags) register(fs *flag.FlagSet) {
 func (f *sandboxFlags) enabled() bool { return f.endpoint != "" }
 
 func (f *sandboxFlags) dispatcher(
-	k8sClient client.Client, clientset kubernetes.Interface,
+	k8sClient client.Client, clientset kubernetes.Interface, enableMockLLM bool,
 ) (*executor.SandboxDispatcher, error) {
 	if f.tlsDir == "" || f.image == "" || f.namespacesCfg == "" {
 		return nil, errors.New(
@@ -75,7 +75,7 @@ func (f *sandboxFlags) dispatcher(
 	}
 	backend, err := sandbox.NewOpenShell(c, sandbox.OpenShellConfig{
 		Image:    f.image,
-		Command:  []string{sandboxExecutorPath, "--standalone"},
+		Command:  standaloneCommand(enableMockLLM),
 		Port:     defaultStandalonePort,
 		Binaries: []string{sandboxExecutorPath},
 	})
@@ -84,4 +84,14 @@ func (f *sandboxFlags) dispatcher(
 	}
 	return executor.NewSandboxDispatcher(k8sClient, clientset.AuthorizationV1().SubjectAccessReviews(),
 		backend, backend, namespaces, f.maxConcurrent), nil
+}
+
+// standaloneCommand starts the executor in a sandbox. The sandbox runs the same Agents as service
+// mode, so it accepts the mock provider exactly when this process does.
+func standaloneCommand(enableMockLLM bool) []string {
+	command := []string{sandboxExecutorPath, "--standalone"}
+	if enableMockLLM {
+		command = append(command, "--enable-mock-llm")
+	}
+	return command
 }

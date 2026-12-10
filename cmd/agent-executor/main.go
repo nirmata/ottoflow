@@ -80,9 +80,13 @@ func main() {
 			"request on plain HTTP on 127.0.0.1")
 	standalonePort := flag.Int("standalone-port", defaultStandalonePort,
 		"Plain HTTP port on 127.0.0.1 (only used when --standalone is set)")
+	enableMockLLM := flag.Bool("enable-mock-llm", false,
+		"Accept modelProvider mock, a test-only provider that answers without calling an LLM. "+
+			"Never enable in production.")
 	var sb sandboxFlags
 	sb.register(flag.CommandLine)
 	flag.Parse()
+	agent.SetMockLLMEnabled(*enableMockLLM)
 
 	// Route controller-runtime's root logger (used by certwatcher for cert-rotation
 	// errors) through klog instead of the default NullLogSink. agent-executor already
@@ -141,7 +145,7 @@ func main() {
 	// Register lightweight exec endpoint for internal Agent CRD calls.
 	execHandler := executor.NewExecHandler(agentExecutor)
 	if sb.enabled() {
-		dispatcher, err := sb.dispatcher(k8sClient, clientset)
+		dispatcher, err := sb.dispatcher(k8sClient, clientset, *enableMockLLM)
 		if err != nil {
 			klog.Fatalf("Failed to set up sandbox mode: %v", err)
 		}
