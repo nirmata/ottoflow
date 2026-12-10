@@ -99,6 +99,11 @@ var _ = BeforeSuite(func() {
 	_, err = utils.Run(cmd)
 	Expect(err).NotTo(HaveOccurred())
 
+	if sandboxE2E() {
+		By("building images for the kind node's platform")
+		setKoPlatformToNode()
+	}
+
 	By("building and loading controller, workflow-runner, and agent-executor images in parallel")
 	var controllerImage, runnerImage, agentExecutorImage string
 	var errController, errRunner, errAgentExecutor error
@@ -124,6 +129,10 @@ var _ = BeforeSuite(func() {
 	By("generating install manifests with local image overrides")
 	manifestPath = filepath.Join("config", "generated", "install-e2e.yaml")
 	helmValues := filepath.Join("test", "e2e", "helm-values-e2e.yaml")
+	if sandboxE2E() {
+		By("turning on sandbox mode with the OpenShell gateway from hack/openshell-kind.sh")
+		helmValues = setUpSandboxMode(helmValues)
+	}
 	cmd = exec.Command(
 		"make",
 		"generate-manifests",
