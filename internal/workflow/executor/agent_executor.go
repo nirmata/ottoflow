@@ -24,6 +24,7 @@ import (
 
 	ottoflowv1alpha1 "github.com/nirmata/ottoflow/api/v1alpha1"
 	"github.com/nirmata/ottoflow/internal/agent"
+	"github.com/nirmata/ottoflow/internal/runref"
 	"github.com/nirmata/ottoflow/internal/tracing"
 )
 
@@ -52,6 +53,7 @@ func truncateAdditionalPrompt(text string, maxTokens int32) (result string, trun
 // executeAgentStep executes an agent step
 func (e *WorkflowExecutor) executeAgentStep(ctx context.Context, workflowRun *ottoflowv1alpha1.WorkflowRun, step ottoflowv1alpha1.Step) (map[string]interface{}, error) {
 	agentRef := step.AgentRef
+	ctx = runref.With(ctx, runref.Ref{RunUID: string(workflowRun.UID), Step: step.Name})
 
 	// Determine namespace for Agent CRD
 	agentNamespace := agentRef.Namespace
