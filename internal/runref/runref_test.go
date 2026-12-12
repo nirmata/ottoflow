@@ -24,4 +24,7 @@ func TestWithAndFrom(t *testing.T) {
 	if r, ok := From(ctx); !ok || r != (Ref{RunUID: "u1", Step: "b"}) {
 		t.Errorf("From = %+v, %v; want the latest Ref", r, ok)
 	}
+	if r, ok := From(With(ctx, Ref{})); ok || r != (Ref{}) {
+		t.Errorf("a zero Ref did not clear: %+v, %v", r, ok)
+	}
 }
