@@ -19,6 +19,7 @@ import (
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	ottoflowv1alpha1 "github.com/nirmata/ottoflow/api/v1alpha1"
@@ -72,6 +73,52 @@ var _ = Describe("WorkflowRun and step reference", func() {
 		}
 		Expect(e.ExecuteWorkflow(GinkgoT().Context(), wf, run)).To(Succeed())
 		Expect(rec.seen).To(Equal([]runref.Ref{{RunUID: "run-uid-1", Step: "summarize"}}))
+	})
+
+	runWith := func(wf *ottoflowv1alpha1.Workflow, objs ...client.Object) []runref.Ref {
+		run := &ottoflowv1alpha1.WorkflowRun{
+			ObjectMeta: metav1.ObjectMeta{Name: "run", Namespace: ns, UID: types.UID("parent-uid")},
+			Spec:       ottoflowv1alpha1.WorkflowRunSpec{WorkflowRef: ottoflowv1alpha1.WorkflowRef{Name: wf.Name}},
+		}
+		k8sClient := fake.NewClientBuilder().WithScheme(buildExecTestScheme()).WithObjects(append(objs, agentCRD)...).Build()
+		rec := &runRefRecorder{}
+		e, err := NewWorkflowExecutorWithAgentExecutor(k8sClient, nil, nil, nil, run, rec, true, 0, 5, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(e.ExecuteWorkflow(GinkgoT().Context(), wf, run)).To(Succeed())
+		return rec.seen
+	}
+
+	It("names the persisted run for an agent step in a referenced workflow", func() {
+		sub := &ottoflowv1alpha1.Workflow{
+			ObjectMeta: metav1.ObjectMeta{Name: "sub", Namespace: ns},
+			Spec: ottoflowv1alpha1.WorkflowSpec{Steps: []ottoflowv1alpha1.Step{
+				{Name: "inner", AgentRef: &ottoflowv1alpha1.StepAgentRef{Name: agentName}},
+			}},
+		}
+		wf := &ottoflowv1alpha1.Workflow{
+			ObjectMeta: metav1.ObjectMeta{Name: "wf", Namespace: ns},
+			Spec: ottoflowv1alpha1.WorkflowSpec{Steps: []ottoflowv1alpha1.Step{
+				{Name: "call", WorkflowRef: &ottoflowv1alpha1.StepWorkflowRef{Name: "sub"}},
+			}},
+		}
+		Expect(runWith(wf, sub)).To(Equal([]runref.Ref{{RunUID: "parent-uid", Step: "inner"}}))
+	})
+
+	It("names the forEach step for its unnamed agent items", func() {
+		loop := func(name string) ottoflowv1alpha1.Step {
+			return ottoflowv1alpha1.Step{Name: name, ForEach: &ottoflowv1alpha1.StepForEach{
+				Items: `["a","b"]`, MaxConcurrency: 1,
+				Step: &ottoflowv1alpha1.StepForEachStep{AgentRef: &ottoflowv1alpha1.StepAgentRef{Name: agentName}},
+			}}
+		}
+		second := loop("loopB")
+		second.DependsOn = []string{"loopA"}
+		wf := &ottoflowv1alpha1.Workflow{
+			ObjectMeta: metav1.ObjectMeta{Name: "wf", Namespace: ns},
+			Spec:       ottoflowv1alpha1.WorkflowSpec{Steps: []ottoflowv1alpha1.Step{loop("loopA"), second}},
+		}
+		a, b := runref.Ref{RunUID: "parent-uid", Step: "loopA"}, runref.Ref{RunUID: "parent-uid", Step: "loopB"}
+		Expect(runWith(wf)).To(Equal([]runref.Ref{a, a, b, b}))
 	})
 
 	It("is sent to the exec endpoint by the runner", func() {

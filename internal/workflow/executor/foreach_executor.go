@@ -16,6 +16,7 @@ import (
 	"k8s.io/klog/v2"
 
 	ottoflowv1alpha1 "github.com/nirmata/ottoflow/api/v1alpha1"
+	"github.com/nirmata/ottoflow/internal/runref"
 )
 
 // ForEachItemResult represents the result of processing a single item
@@ -409,11 +410,13 @@ func (e *WorkflowExecutor) processForEachItem(
 
 	// Synthetic name for the child step (used by WriteStepOutputs; step status is not updated for forEach items)
 	if childStep.Name == "" {
-		childStep.Name = "_item_"
+		childStep.Name = forEachItemStepName
 	}
 
-	// Run the child step with scoped context so all step types (resourceQuery, mutate, expressions, etc.) work
+	// Run the child step with scoped context so all step types (resourceQuery, mutate, expressions, etc.) work.
+	// The run reference names the forEach step, which an item with the synthetic name reports.
 	ctxWithScope := context.WithValue(ctx, scopedContextKey, isolatedContext)
+	ctxWithScope = runref.With(ctxWithScope, runref.Ref{RunUID: persistedRunUID(ctx, workflowRun), Step: parentStep.Name})
 	outputs, err := e.executeStep(ctxWithScope, workflowRun, childStep)
 	if err != nil {
 		return nil, err
@@ -425,6 +428,9 @@ func (e *WorkflowExecutor) processForEachItem(
 	}
 	return outputs, nil
 }
+
+// forEachItemStepName is the synthetic name of a forEach item step that has none.
+const forEachItemStepName = "_item_"
 
 // convertForEachStepToStep converts a StepForEachStep to a Step
 func convertForEachStepToStep(forEachStep *ottoflowv1alpha1.StepForEachStep) ottoflowv1alpha1.Step {

@@ -50,10 +50,31 @@ func truncateAdditionalPrompt(text string, maxTokens int32) (result string, trun
 	return string(runes[:keep]) + marker, true
 }
 
+// persistedRunUID is the UID of the WorkflowRun stored in the API server: run's own, or for an
+// inline child run of a workflowRef step, which has none, the one its context carries.
+func persistedRunUID(ctx context.Context, run *ottoflowv1alpha1.WorkflowRun) string {
+	if run.UID != "" {
+		return string(run.UID)
+	}
+	ref, _ := runref.From(ctx)
+	return ref.RunUID
+}
+
+// agentRunRef is the run reference of an agent step: the persisted run's UID and the step's
+// name, or for a forEach item (synthetic name) the name of the forEach step that runs it.
+func agentRunRef(ctx context.Context, run *ottoflowv1alpha1.WorkflowRun, step ottoflowv1alpha1.Step) runref.Ref {
+	ref := runref.Ref{RunUID: persistedRunUID(ctx, run), Step: step.Name}
+	if step.Name == forEachItemStepName {
+		outer, _ := runref.From(ctx)
+		ref.Step = outer.Step
+	}
+	return ref
+}
+
 // executeAgentStep executes an agent step
 func (e *WorkflowExecutor) executeAgentStep(ctx context.Context, workflowRun *ottoflowv1alpha1.WorkflowRun, step ottoflowv1alpha1.Step) (map[string]interface{}, error) {
 	agentRef := step.AgentRef
-	ctx = runref.With(ctx, runref.Ref{RunUID: string(workflowRun.UID), Step: step.Name})
+	ctx = runref.With(ctx, agentRunRef(ctx, workflowRun, step))
 
 	// Determine namespace for Agent CRD
 	agentNamespace := agentRef.Namespace
