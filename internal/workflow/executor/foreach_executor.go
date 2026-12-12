@@ -416,7 +416,7 @@ func (e *WorkflowExecutor) processForEachItem(
 	// Run the child step with scoped context so all step types (resourceQuery, mutate, expressions, etc.) work.
 	// The run reference names the forEach step, which an item with the synthetic name reports.
 	ctxWithScope := context.WithValue(ctx, scopedContextKey, isolatedContext)
-	ctxWithScope = runref.With(ctxWithScope, runref.Ref{RunUID: persistedRunUID(ctx, workflowRun), Step: parentStep.Name})
+	ctxWithScope = runref.With(ctxWithScope, runref.Ref{RunUID: persistedRunUID(ctx, workflowRun), Step: stepPath(ctx, parentStep.Name)})
 	outputs, err := e.executeStep(ctxWithScope, workflowRun, childStep)
 	if err != nil {
 		return nil, err

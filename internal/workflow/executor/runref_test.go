@@ -30,6 +30,9 @@ import (
 // refTestProvider needs no Nirmata credentials on the exec handler.
 const refTestProvider = "openai"
 
+// parentRunUID is the UID of the persisted WorkflowRun in the run reference specs.
+const parentRunUID = "parent-uid"
+
 // runRefRecorder records the run reference on each ExecuteAgent context.
 type runRefRecorder struct {
 	mu   sync.Mutex
@@ -77,7 +80,7 @@ var _ = Describe("WorkflowRun and step reference", func() {
 
 	runWith := func(wf *ottoflowv1alpha1.Workflow, objs ...client.Object) []runref.Ref {
 		run := &ottoflowv1alpha1.WorkflowRun{
-			ObjectMeta: metav1.ObjectMeta{Name: "run", Namespace: ns, UID: types.UID("parent-uid")},
+			ObjectMeta: metav1.ObjectMeta{Name: "run", Namespace: ns, UID: types.UID(parentRunUID)},
 			Spec:       ottoflowv1alpha1.WorkflowRunSpec{WorkflowRef: ottoflowv1alpha1.WorkflowRef{Name: wf.Name}},
 		}
 		k8sClient := fake.NewClientBuilder().WithScheme(buildExecTestScheme()).WithObjects(append(objs, agentCRD)...).Build()
@@ -88,7 +91,7 @@ var _ = Describe("WorkflowRun and step reference", func() {
 		return rec.seen
 	}
 
-	It("names the persisted run for an agent step in a referenced workflow", func() {
+	It("names the persisted run and the caller path for an agent step in a referenced workflow", func() {
 		sub := &ottoflowv1alpha1.Workflow{
 			ObjectMeta: metav1.ObjectMeta{Name: "sub", Namespace: ns},
 			Spec: ottoflowv1alpha1.WorkflowSpec{Steps: []ottoflowv1alpha1.Step{
@@ -98,10 +101,16 @@ var _ = Describe("WorkflowRun and step reference", func() {
 		wf := &ottoflowv1alpha1.Workflow{
 			ObjectMeta: metav1.ObjectMeta{Name: "wf", Namespace: ns},
 			Spec: ottoflowv1alpha1.WorkflowSpec{Steps: []ottoflowv1alpha1.Step{
-				{Name: "call", WorkflowRef: &ottoflowv1alpha1.StepWorkflowRef{Name: "sub"}},
+				{Name: "callA", WorkflowRef: &ottoflowv1alpha1.StepWorkflowRef{Name: "sub"}},
+				{Name: "callB", DependsOn: []string{"callA"}, WorkflowRef: &ottoflowv1alpha1.StepWorkflowRef{Name: "sub"}},
+				{Name: "fe", DependsOn: []string{"callB"}, ForEach: &ottoflowv1alpha1.StepForEach{
+					Items: `["a"]`, Step: &ottoflowv1alpha1.StepForEachStep{WorkflowRef: &ottoflowv1alpha1.StepWorkflowRef{Name: "sub"}},
+				}},
 			}},
 		}
-		Expect(runWith(wf, sub)).To(Equal([]runref.Ref{{RunUID: "parent-uid", Step: "inner"}}))
+		Expect(runWith(wf, sub)).To(Equal([]runref.Ref{
+			{RunUID: parentRunUID, Step: "callA.inner"}, {RunUID: parentRunUID, Step: "callB.inner"}, {RunUID: parentRunUID, Step: "fe.inner"},
+		}))
 	})
 
 	It("names the forEach step for its unnamed agent items", func() {
@@ -117,15 +126,19 @@ var _ = Describe("WorkflowRun and step reference", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: "wf", Namespace: ns},
 			Spec:       ottoflowv1alpha1.WorkflowSpec{Steps: []ottoflowv1alpha1.Step{loop("loopA"), second}},
 		}
-		a, b := runref.Ref{RunUID: "parent-uid", Step: "loopA"}, runref.Ref{RunUID: "parent-uid", Step: "loopB"}
+		a, b := runref.Ref{RunUID: parentRunUID, Step: "loopA"}, runref.Ref{RunUID: parentRunUID, Step: "loopB"}
 		Expect(runWith(wf)).To(Equal([]runref.Ref{a, a, b, b}))
 	})
 
 	It("is sent to the exec endpoint by the runner", func() {
-		var got ExecRequest
+		// The handler echoes the received fields; the spec reads them from the response.
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			Expect(json.NewDecoder(r.Body).Decode(&got)).To(Succeed())
-			_ = json.NewEncoder(w).Encode(ExecResponse{Content: "ok"})
+			var req ExecRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(ExecResponse{Content: req.RunUID + "|" + req.Step})
 		}))
 		DeferCleanup(srv.Close)
 		prev := testExecURLBase
@@ -139,10 +152,9 @@ var _ = Describe("WorkflowRun and step reference", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		ctx := runref.With(GinkgoT().Context(), runref.Ref{RunUID: "run-uid-2", Step: "fetch"})
-		_, _, _, err = e.executeAgentViaExecHTTP(ctx, run, agentCRD, &ottoflowv1alpha1.StepAgentRef{Name: agentName}, "p", nil, "svc", "ottoflow")
+		echoed, _, _, err := e.executeAgentViaExecHTTP(ctx, run, agentCRD, &ottoflowv1alpha1.StepAgentRef{Name: agentName}, "p", nil, "svc", "ottoflow")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(got.RunUID).To(Equal("run-uid-2"))
-		Expect(got.Step).To(Equal("fetch"))
+		Expect(echoed).To(Equal("run-uid-2|fetch"))
 	})
 
 	It("is put on the agent context by the exec handler, and absent when the runner sent none", func() {

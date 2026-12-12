@@ -60,15 +60,24 @@ func persistedRunUID(ctx context.Context, run *ottoflowv1alpha1.WorkflowRun) str
 	return ref.RunUID
 }
 
-// agentRunRef is the run reference of an agent step: the persisted run's UID and the step's
-// name, or for a forEach item (synthetic name) the name of the forEach step that runs it.
-func agentRunRef(ctx context.Context, run *ottoflowv1alpha1.WorkflowRun, step ottoflowv1alpha1.Step) runref.Ref {
-	ref := runref.Ref{RunUID: persistedRunUID(ctx, run), Step: step.Name}
-	if step.Name == forEachItemStepName {
-		outer, _ := runref.From(ctx)
-		ref.Step = outer.Step
+// stepPath qualifies name with the path of the workflowRef and forEach steps that enclose it,
+// joined by dots (callA.inner); a forEach item's synthetic name adds nothing to the path.
+func stepPath(ctx context.Context, name string) string {
+	outer, _ := runref.From(ctx)
+	switch {
+	case name == forEachItemStepName:
+		return outer.Step
+	case outer.Step == "":
+		return name
+	default:
+		return outer.Step + "." + name
 	}
-	return ref
+}
+
+// agentRunRef is the run reference of an agent step: the persisted run's UID and the step's
+// path, so the same child step called from two places reports two names.
+func agentRunRef(ctx context.Context, run *ottoflowv1alpha1.WorkflowRun, step ottoflowv1alpha1.Step) runref.Ref {
+	return runref.Ref{RunUID: persistedRunUID(ctx, run), Step: stepPath(ctx, step.Name)}
 }
 
 // executeAgentStep executes an agent step

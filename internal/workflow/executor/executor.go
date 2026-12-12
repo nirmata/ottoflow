@@ -991,7 +991,7 @@ func (e *WorkflowExecutor) executeWorkflowReference(ctx context.Context, workflo
 	// The child has its own context; the caller's forEach scope would shadow it (incl. stepStatus).
 	childCtx := context.WithValue(ctx, scopedContextKey, nil)
 	// The inline child run has no UID: its agent steps report the persisted run's.
-	childCtx = runref.With(childCtx, runref.Ref{RunUID: persistedRunUID(ctx, workflowRun)})
+	childCtx = runref.With(childCtx, runref.Ref{RunUID: persistedRunUID(ctx, workflowRun), Step: stepPath(ctx, step.Name)})
 	if err := childExec.ExecuteWorkflow(childCtx, subWorkflow, childRun); err != nil {
 		return nil, fmt.Errorf("sub-workflow failed: %w", err)
 	}
