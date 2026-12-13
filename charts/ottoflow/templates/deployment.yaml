@@ -100,6 +100,9 @@ spec:
         {{- if .Values.workflowRunner.podLabelsPartOf }}
         - --workflow-runner-pod-labels-part-of={{ .Values.workflowRunner.podLabelsPartOf }}
         {{- end }}
+        {{/* Unconditional: 0 is meaningful (omit the field so the platform assigns the ID). */}}
+        - --workflow-runner-run-as-user={{ int64 .Values.workflowRunner.runAsUser }}
+        - --workflow-runner-run-as-group={{ int64 .Values.workflowRunner.runAsGroup }}
         {{- if .Values.workflowRunner.ttlSecondsAfterFinished }}
         - --workflow-runner-ttl-seconds-after-finished={{ .Values.workflowRunner.ttlSecondsAfterFinished }}
         {{- end }}

@@ -377,6 +377,11 @@ workflowRunner:
   # Override "app.kubernetes.io/part-of" label on runner pods (e.g. "policy-reporter" for Kyverno exemption).
   podLabelsPartOf: ""
 
+  # runAsUser / runAsGroup for runner Job pods. Set both to 0 on OpenShift so the restricted-v2 SCC
+  # assigns the UID and GID from the namespace range (no anyuid needed); the runner image runs as any UID.
+  runAsUser: 65532
+  runAsGroup: 65532
+
   # Seconds after a runner Job completes before it is deleted (0 = use default 3600). Set lower (e.g. 300) for high-frequency cron to avoid pod buildup.
   ttlSecondsAfterFinished: 0
 
