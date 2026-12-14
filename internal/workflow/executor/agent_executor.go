@@ -24,6 +24,7 @@ import (
 
 	ottoflowv1alpha1 "github.com/nirmata/ottoflow/api/v1alpha1"
 	"github.com/nirmata/ottoflow/internal/agent"
+	"github.com/nirmata/ottoflow/internal/runref"
 	"github.com/nirmata/ottoflow/internal/tracing"
 )
 
@@ -49,9 +50,40 @@ func truncateAdditionalPrompt(text string, maxTokens int32) (result string, trun
 	return string(runes[:keep]) + marker, true
 }
 
+// persistedRunUID is the UID of the WorkflowRun stored in the API server: run's own, or for an
+// inline child run of a workflowRef step, which has none, the one its context carries.
+func persistedRunUID(ctx context.Context, run *ottoflowv1alpha1.WorkflowRun) string {
+	if run.UID != "" {
+		return string(run.UID)
+	}
+	ref, _ := runref.From(ctx)
+	return ref.RunUID
+}
+
+// stepPath qualifies name with the path of the workflowRef and forEach steps that enclose it,
+// joined by dots (callA.inner); a forEach item's synthetic name adds nothing to the path.
+func stepPath(ctx context.Context, name string) string {
+	outer, _ := runref.From(ctx)
+	switch {
+	case name == forEachItemStepName:
+		return outer.Step
+	case outer.Step == "":
+		return name
+	default:
+		return outer.Step + "." + name
+	}
+}
+
+// agentRunRef is the run reference of an agent step: the persisted run's UID and the step's
+// path, so the same child step called from two places reports two names.
+func agentRunRef(ctx context.Context, run *ottoflowv1alpha1.WorkflowRun, step ottoflowv1alpha1.Step) runref.Ref {
+	return runref.Ref{RunUID: persistedRunUID(ctx, run), Step: stepPath(ctx, step.Name)}
+}
+
 // executeAgentStep executes an agent step
 func (e *WorkflowExecutor) executeAgentStep(ctx context.Context, workflowRun *ottoflowv1alpha1.WorkflowRun, step ottoflowv1alpha1.Step) (map[string]interface{}, error) {
 	agentRef := step.AgentRef
+	ctx = runref.With(ctx, agentRunRef(ctx, workflowRun, step))
 
 	// Determine namespace for Agent CRD
 	agentNamespace := agentRef.Namespace

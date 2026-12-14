@@ -12,6 +12,11 @@ package executor
 type ExecRequest struct {
 	Prompt  string                 `json:"prompt"`
 	Context map[string]interface{} `json:"context,omitempty"`
+	// RunUID and Step name the WorkflowRun and step the call is made for, so
+	// the agent executor can attribute its model and tool requests to them.
+	// Empty from older runners.
+	RunUID string `json:"runUid,omitempty"`
+	Step   string `json:"step,omitempty"`
 }
 
 // ExecResponse is the JSON body returned on a successful execution.

@@ -24,6 +24,7 @@ import (
 
 	ottoflowv1alpha1 "github.com/nirmata/ottoflow/api/v1alpha1"
 	"github.com/nirmata/ottoflow/internal/agent"
+	"github.com/nirmata/ottoflow/internal/runref"
 )
 
 // nirmataProvider is the model provider name for Nirmata-hosted LLMs.
@@ -105,7 +106,7 @@ func (h *ExecHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Apply LLM env overrides to execution context.
-	execCtx := r.Context()
+	execCtx := runref.With(r.Context(), runref.Ref{RunUID: req.RunUID, Step: req.Step})
 	if len(llmEnv) > 0 {
 		execCtx = agent.WithLLMEnvOverride(execCtx, llmEnv)
 	}

@@ -28,6 +28,7 @@ import (
 
 	ottoflowv1alpha1 "github.com/nirmata/ottoflow/api/v1alpha1"
 	"github.com/nirmata/ottoflow/internal/agent"
+	"github.com/nirmata/ottoflow/internal/runref"
 )
 
 const (
@@ -124,8 +125,11 @@ func (e *WorkflowExecutor) executeAgentViaExecHTTP(
 	// Determine URL for the exec endpoint.
 	url := buildExecURL(testExecURLBase, serviceName, serviceNamespace, agentNamespace, agentCRD.Name)
 
+	ref, _ := runref.From(ctx)
 	reqBody := ExecRequest{
 		Prompt: prompt,
+		RunUID: ref.RunUID,
+		Step:   ref.Step,
 		// Context is intentionally omitted: ExecuteAgent never reads workflowContext,
 		// and for large clusters the full context (all pods/nodes/deployments) can
 		// exceed the 32 MiB maxBodyBytes limit on the exec endpoint.
