@@ -160,3 +160,34 @@ func TestAgentValidatorNeverRejects(t *testing.T) {
 		t.Errorf("ValidateDelete returned an error: %v", err)
 	}
 }
+
+func TestAgentValidatorExecutionMode(t *testing.T) {
+	tests := []struct {
+		name    string
+		mode    ottoflowv1alpha1.AgentExecutionMode
+		wantErr bool
+	}{
+		{name: "unset is allowed", mode: ""},
+		{name: "service is allowed", mode: ottoflowv1alpha1.AgentExecutionModeService},
+		{name: "sandbox is rejected", mode: ottoflowv1alpha1.AgentExecutionModeSandbox, wantErr: true},
+	}
+	v := &AgentValidator{}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := agentWithConfig(nil)
+			agent.Spec.ExecutionMode = tt.mode
+
+			_, createErr := v.ValidateCreate(context.Background(), agent)
+			_, updateErr := v.ValidateUpdate(context.Background(), agentWithConfig(nil), agent)
+			for op, err := range map[string]error{"ValidateCreate": createErr, "ValidateUpdate": updateErr} {
+				if tt.wantErr {
+					if err == nil || !strings.Contains(err.Error(), `spec.executionMode "sandbox" is not supported yet`) {
+						t.Errorf("%s: got %v, want the sandbox rejection", op, err)
+					}
+				} else if err != nil {
+					t.Errorf("%s rejected executionMode %q: %v", op, tt.mode, err)
+				}
+			}
+		})
+	}
+}
