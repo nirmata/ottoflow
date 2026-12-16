@@ -691,7 +691,7 @@ func (r *WorkflowRunReconciler) ensureRunnerConfigMapWriter(ctx context.Context,
 			return classifyRunnerAccessErr(r.Update(ctx, existing), "ConfigMap writer RoleBinding", key)
 		}
 		// Only a stale binding gets here (other RoleRef, or owned by a previous SA incarnation); RoleRef is immutable: recreate.
-		if err := r.Delete(ctx, existing, client.Preconditions{UID: &existing.UID}); client.IgnoreNotFound(err) != nil {
+		if err := r.Delete(ctx, existing, client.Preconditions{UID: &existing.UID, ResourceVersion: &existing.ResourceVersion}); client.IgnoreNotFound(err) != nil {
 			return classifyRunnerAccessErr(err, "ConfigMap writer RoleBinding", key)
 		}
 	}
@@ -819,8 +819,8 @@ func (r *WorkflowRunReconciler) reconcileExistingClusterRoleBinding(ctx context.
 		return errRequeueRunnerAccess
 	}
 	if existing.RoleRef != desired.RoleRef {
-		// RoleRef is immutable: delete and recreate. The UID precondition keeps a stale read from deleting a newer replacement.
-		if err := r.Delete(ctx, existing, client.Preconditions{UID: &existing.UID}); client.IgnoreNotFound(err) != nil {
+		// RoleRef is immutable: delete and recreate. The UID and resourceVersion preconditions keep a stale read from deleting a newer replacement or a binding changed since the label check.
+		if err := r.Delete(ctx, existing, client.Preconditions{UID: &existing.UID, ResourceVersion: &existing.ResourceVersion}); client.IgnoreNotFound(err) != nil {
 			return classifyRunnerAccessErr(err, kind, key)
 		}
 		err := r.Create(ctx, desired)
