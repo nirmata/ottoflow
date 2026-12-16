@@ -36,11 +36,12 @@ import (
 )
 
 const (
-	defaultTLSPort = 8443
-	healthzPath    = "/healthz"
-	readyzPath     = "/readyz"
-	tlsCertPath    = "/etc/tls/tls.crt"
-	tlsKeyPath     = "/etc/tls/tls.key"
+	defaultTLSPort        = 8443
+	defaultStandalonePort = 8080
+	healthzPath           = "/healthz"
+	readyzPath            = "/readyz"
+	tlsCertPath           = "/etc/tls/tls.crt"
+	tlsKeyPath            = "/etc/tls/tls.key"
 )
 
 // startProfiler starts a plain HTTP server on the given port exposing the
@@ -72,6 +73,11 @@ func main() {
 		"Enable pprof profiling endpoint (CPU, heap, goroutine). Never enable in production.")
 	profilePort := flag.Int("profiler-port", 6060,
 		"Port for the pprof HTTP server (only used when --profile is set)")
+	standalone := flag.Bool("standalone", false,
+		"Run with no Kubernetes client, authentication, or TLS, serving POST /api/exec with a resolved "+
+			"request on plain HTTP on 127.0.0.1")
+	standalonePort := flag.Int("standalone-port", defaultStandalonePort,
+		"Plain HTTP port on 127.0.0.1 (only used when --standalone is set)")
 	flag.Parse()
 
 	// Route controller-runtime's root logger (used by certwatcher for cert-rotation
@@ -89,6 +95,17 @@ func main() {
 
 	if *enableProfile {
 		startProfiler(*profilePort)
+	}
+
+	// Root context cancelled on SIGINT/SIGTERM, shared by the cert watcher and shutdown.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if *standalone {
+		srv := createStandaloneServer(*standalonePort)
+		klog.Infof("Starting AgentExecutor standalone service on http://%s", srv.Addr)
+		serveUntilDone(ctx, srv, srv.ListenAndServe)
+		return
 	}
 
 	// Create Kubernetes client
@@ -125,10 +142,6 @@ func main() {
 	mux.HandleFunc(healthzPath, healthzHandler)
 	mux.HandleFunc(readyzPath, readyzHandler)
 
-	// Root context cancelled on SIGINT/SIGTERM, shared by the cert watcher and shutdown.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	// Watch the mounted cert/key so a rotated cert is served without a pod restart.
 	certWatcher, err := certwatcher.New(tlsCertPath, tlsKeyPath)
 	if err != nil {
@@ -144,28 +157,42 @@ func main() {
 	tlsAddr := fmt.Sprintf(":%d", *tlsPort)
 	tlsServer := createTLSServer(tlsAddr, mux, certWatcher.GetCertificate)
 
-	// Graceful shutdown when the root context is cancelled. serverStopped is closed
-	// once in-flight requests have drained (or the 10s timeout elapses), so main can
-	// wait for the drain to finish before returning.
+	klog.Infof("Starting AgentExecutor TLS service on %s", tlsAddr)
+	serveUntilDone(ctx, tlsServer, func() error { return tlsServer.ListenAndServeTLS("", "") })
+}
+
+// serveUntilDone runs listen and shuts srv down gracefully when ctx is cancelled.
+func serveUntilDone(ctx context.Context, srv *http.Server, listen func() error) {
+	// serverStopped is closed once in-flight requests have drained (or the 10s timeout
+	// elapses), so the caller can wait for the drain to finish before returning.
 	serverStopped := make(chan struct{})
 	go func() {
 		<-ctx.Done()
 		klog.Info("Shutting down server...")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := tlsServer.Shutdown(shutdownCtx); err != nil {
+		if err := srv.Shutdown(shutdownCtx); err != nil {
 			klog.Errorf("Server shutdown error: %v", err)
 		}
 		close(serverStopped)
 	}()
 
-	klog.Infof("Starting AgentExecutor TLS service on %s", tlsAddr)
-	if err := tlsServer.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
-		klog.Fatalf("TLS server failed: %v", err)
+	if err := listen(); err != nil && err != http.ErrServerClosed {
+		klog.Fatalf("Server failed: %v", err)
 	}
 
 	// Wait for graceful shutdown to finish draining in-flight requests before exiting.
 	<-serverStopped
+}
+
+// createStandaloneServer serves the standalone exec endpoint and health checks on loopback
+// only, with no authentication: only a process on the same host can reach it.
+func createStandaloneServer(port int) *http.Server {
+	mux := http.NewServeMux()
+	mux.Handle("/api/exec", executor.NewStandaloneExecHandler())
+	mux.HandleFunc(healthzPath, healthzHandler)
+	mux.HandleFunc(readyzPath, readyzHandler)
+	return &http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", port), Handler: mux}
 }
 
 func healthzHandler(w http.ResponseWriter, r *http.Request) {

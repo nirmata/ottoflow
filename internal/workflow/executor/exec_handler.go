@@ -57,17 +57,8 @@ func (h *ExecHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace, agentName := parts[0], parts[1]
 
-	// Decode request body (cap at 32 MiB to prevent memory exhaustion).
-	const maxBodyBytes = 32 << 20
-	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	var req ExecRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		code := http.StatusBadRequest
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			code = http.StatusRequestEntityTooLarge
-		}
-		writeExecError(w, "invalid request body: "+err.Error(), code)
+	if !decodeExecBody(w, r, &req) {
 		return
 	}
 
@@ -78,6 +69,36 @@ func (h *ExecHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	serveAgentExec(w, r, h.agentExecutor.agentExecutor, agentCRD, namespace, req)
+}
+
+// decodeExecBody decodes the JSON request body into v, capped at 32 MiB to prevent memory
+// exhaustion. On failure it writes the error response and returns false.
+func decodeExecBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	const maxBodyBytes = 32 << 20
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		code := http.StatusBadRequest
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			code = http.StatusRequestEntityTooLarge
+		}
+		writeExecError(w, "invalid request body: "+err.Error(), code)
+		return false
+	}
+	return true
+}
+
+// serveAgentExec runs agentCRD with exec and writes the ExecResponse. Service and standalone
+// mode share it once each has the Agent in hand.
+func serveAgentExec(
+	w http.ResponseWriter,
+	r *http.Request,
+	exec agent.AgentExecutor,
+	agentCRD *ottoflowv1alpha1.Agent,
+	namespace string,
+	req ExecRequest,
+) {
 	// Validate LLM credentials for Nirmata provider.
 	llmEnv := ParseLLMEnvHeader(r.Header.Get(XLLMEnvHeader))
 	provider := agentCRD.Spec.ModelProvider
@@ -111,7 +132,7 @@ func (h *ExecHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Execute agent and extract outputs.
-	response, tokenUsage, extractedOutputs, err := executeAndExtract(execCtx, h.agentExecutor.agentExecutor, agentCRD, req.Prompt, req.Context, namespace)
+	response, tokenUsage, extractedOutputs, err := executeAndExtract(execCtx, exec, agentCRD, req.Prompt, req.Context, namespace)
 	if err != nil {
 		writeExecError(w, "agent execution failed: "+err.Error()+secretAccessHint(err), http.StatusInternalServerError)
 		return
