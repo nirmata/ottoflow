@@ -20,6 +20,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
+// staleBindingRole is the roleRef name the stale bindings in these tests point at.
+const staleBindingRole = "old-role"
+
 // A binding is read from the manager's cache and checked for the part-of label before it is
 // deleted to be recreated. If the label is removed after that read, a UID-only precondition
 // still passes, so the controller deletes a binding it no longer manages. Each test removes the
@@ -54,7 +57,7 @@ func unlabelBeforeDelete(t *testing.T, objs ...client.Object) client.Client {
 }
 
 func TestEnsureRunnerConfigMapWriter_RoleRefRecreateRefusedWhenBindingChangedSinceRead(t *testing.T) {
-	stale := managedWriterBinding("ClusterRole", "old-role", cmWriterUID)
+	stale := managedWriterBinding("ClusterRole", staleBindingRole, cmWriterUID)
 	c := unlabelBeforeDelete(t, cmWriterSAObj(), stale)
 	err := cmWriterReconciler(c, cmWriterRole).ensureRunnerConfigMapWriter(context.Background(), cmWriterNS, cmWriterSA, cmWriterUID)
 	if !errors.Is(err, errRequeueRunnerAccess) {
@@ -64,7 +67,7 @@ func TestEnsureRunnerConfigMapWriter_RoleRefRecreateRefusedWhenBindingChangedSin
 	if getErr != nil {
 		t.Fatalf("binding was deleted: %v", getErr)
 	}
-	if rb.RoleRef.Name != "old-role" {
+	if rb.RoleRef.Name != staleBindingRole {
 		t.Errorf("roleRef = %q, want the binding left as it was", rb.RoleRef.Name)
 	}
 }
@@ -72,7 +75,7 @@ func TestEnsureRunnerConfigMapWriter_RoleRefRecreateRefusedWhenBindingChangedSin
 func TestReconcileExistingClusterRoleBinding_RecreateRefusedWhenBindingChangedSinceRead(t *testing.T) {
 	existing := &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: "crb", Labels: map[string]string{ownerLabel: ottoflowPartOf}},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "old-role"},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: staleBindingRole},
 	}
 	desired := existing.DeepCopy()
 	desired.ResourceVersion = ""
@@ -92,7 +95,7 @@ func TestReconcileExistingClusterRoleBinding_RecreateRefusedWhenBindingChangedSi
 	if getErr := c.Get(context.Background(), client.ObjectKey{Name: "crb"}, &got); getErr != nil {
 		t.Fatalf("binding was deleted: %v", getErr)
 	}
-	if got.RoleRef.Name != "old-role" {
+	if got.RoleRef.Name != staleBindingRole {
 		t.Errorf("roleRef = %q, want the binding left as it was", got.RoleRef.Name)
 	}
 }
