@@ -9,7 +9,6 @@ package executor
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"reflect"
 	"sync"
@@ -25,6 +24,7 @@ import (
 	kyvernojson "github.com/kyverno/sdk/extensions/cel/libs/json"
 	kyvernoresource "github.com/kyverno/sdk/extensions/cel/libs/resource"
 	kyvernoyaml "github.com/kyverno/sdk/extensions/cel/libs/yaml"
+	utiljson "k8s.io/apimachinery/pkg/util/json"
 	apiservercel "k8s.io/apiserver/pkg/cel/environment"
 	"k8s.io/client-go/kubernetes"
 	metricsclientset "k8s.io/metrics/pkg/client/clientset/versioned"
@@ -661,7 +661,7 @@ func (e *CELEvaluator) EvaluateStepOutputs(ctx context.Context, step ottoflowv1a
 		if outputDef.Value != nil {
 			// Unmarshal JSON value to Go interface{}
 			var valueData interface{}
-			if err := json.Unmarshal(outputDef.Value.Raw, &valueData); err != nil {
+			if err := utiljson.Unmarshal(outputDef.Value.Raw, &valueData); err != nil {
 				return nil, fmt.Errorf("failed to unmarshal output '%s' value: %w", outputDef.Name, err)
 			}
 			result, err = e.EvaluateOutputValue(ctx, valueData, vars)

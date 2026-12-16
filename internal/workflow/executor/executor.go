@@ -22,6 +22,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	utiljson "k8s.io/apimachinery/pkg/util/json"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 	metricsclientset "k8s.io/metrics/pkg/client/clientset/versioned"
@@ -999,7 +1000,7 @@ func (e *WorkflowExecutor) executeWorkflowReference(ctx context.Context, workflo
 		out = make(map[string]interface{})
 		for k, v := range childRun.Status.Outputs {
 			var val interface{}
-			if err := json.Unmarshal(v.Raw, &val); err == nil {
+			if err := utiljson.Unmarshal(v.Raw, &val); err == nil {
 				out[k] = val
 			}
 		}
@@ -1045,7 +1046,7 @@ func (e *WorkflowExecutor) evaluateWorkflowOutputs(ctx context.Context, workflow
 		if outputDef.Value != nil {
 			// Unmarshal JSON value to Go interface{}
 			var valueData interface{}
-			if err := json.Unmarshal(outputDef.Value.Raw, &valueData); err != nil {
+			if err := utiljson.Unmarshal(outputDef.Value.Raw, &valueData); err != nil {
 				fmt.Printf("Warning: failed to unmarshal workflow output '%s' value: %v\n", outputDef.Name, err)
 				continue
 			}
