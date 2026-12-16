@@ -37,6 +37,23 @@ Agent defines a reusable AI agent configuration for workflow steps
 | `status` _[AgentStatus](#agentstatus)_ |  |  |  |
 
 
+#### AgentExecutionMode
+
+_Underlying type:_ _string_
+
+AgentExecutionMode is where an Agent runs.
+
+
+
+_Appears in:_
+- [AgentSpec](#agentspec)
+
+| Field | Description |
+| --- | --- |
+| `service` | AgentExecutionModeService runs the agent in the shared agent-executor Deployment.<br /> |
+| `sandbox` | AgentExecutionModeSandbox runs each agent execution in an isolated sandbox.<br /> |
+
+
 #### AgentPhase
 
 _Underlying type:_ _string_
@@ -69,11 +86,12 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `prompt` _string_ | Prompt is the system prompt for the agent<br />This is a static prompt that defines the agent's role and base instructions<br />For dynamic content, use additionalPrompts in the workflow step's agentRef |  | Required: \{\} <br /> |
-| `modelProvider` _string_ | ModelProvider is the LLM provider to use. This field is required.<br />Options: nirmata, openai, anthropic, azure-openai, google, gemini, local<br />azure-openai is accepted but not supported (no multi-turn tool use). |  | Enum: [nirmata openai anthropic azure-openai google gemini local] <br />Required: \{\} <br /> |
+| `modelProvider` _string_ | ModelProvider is the LLM provider to use. This field is required.<br />Options: nirmata, openai, anthropic, azure-openai, google, gemini, local<br />azure-openai is accepted but not supported (no multi-turn tool use).<br />mock is for tests: it answers without calling an LLM, and the agent-executor refuses it<br />unless started with --enable-mock-llm. |  | Enum: [nirmata openai anthropic azure-openai google gemini local mock] <br />Required: \{\} <br /> |
 | `modelName` _string_ | ModelName is the specific model to use (e.g., "gpt-4", "claude-3-opus")<br />Default depends on provider |  | Optional: \{\} <br /> |
 | `mcpTools` _string array_ | MCPTools is a list of MCP tools the agent can use<br />Each tool is specified as "server:tool" (e.g., "kubernetes-mcp:get-resource") |  | Optional: \{\} <br /> |
 | `outputExtraction` _[OutputExtraction](#outputextraction)_ | OutputExtraction defines how to extract outputs from agent responses |  | Optional: \{\} <br /> |
 | `thinking` _[AgentThinking](#agentthinking)_ | Thinking sets the thinking type and effort sent with each LLM request.<br />Supported only for modelProvider anthropic; on another provider a non-empty one fails the run. |  | Optional: \{\} <br /> |
+| `executionMode` _[AgentExecutionMode](#agentexecutionmode)_ | ExecutionMode selects where the agent runs.<br />service runs it in the shared agent-executor Deployment.<br />sandbox runs each execution in an isolated sandbox. It needs the agent-executor's<br />sandbox mode; while that is off, admission rejects it and the agent run fails. | service | Enum: [service sandbox] <br />Optional: \{\} <br /> |
 | `serviceAccount` _string_ | ServiceAccount is the Kubernetes service account to use for agent execution<br />Used for RBAC and authentication |  | Optional: \{\} <br /> |
 | `executorImage` _string_ | ExecutorImage is a custom container image for agent execution<br />If not specified, uses the default executor image (ghcr.io/nirmata/ottoflow/agent-executor:latest) |  | Optional: \{\} <br /> |
 | `serviceName` _string_ | ServiceName is the name of the AgentExecutor Service<br />If not specified, uses default: ottoflow-agent-executor |  | Optional: \{\} <br /> |

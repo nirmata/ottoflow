@@ -125,7 +125,7 @@ spec:
 - A validating webhook rejects `sandbox` when the feature is off.
 - **Fail closed.** A `sandbox` step never falls back to `service` mode. If the namespace has no workspace, the OpenShell gateway is unreachable, or any setup call fails, the step fails with an error that names the stage.
 
-**Which Agents fit.** `sandbox` mode suits Agents whose tools are remote MCP servers or stdio servers that need no cluster access. Agents whose MCP tools need cluster credentials, such as a kubectl MCP server, stay in `service` mode until a scoped cluster identity for sandboxes exists (see [Future work](#future-work)).
+**Which Agents fit.** `sandbox` mode suits Agents whose tools are remote MCP servers or stdio servers that need no cluster access. Agents whose MCP tools need cluster credentials, such as a kubectl MCP server, stay in `service` mode until a scoped cluster identity for sandboxes exists (see [Future work](#future-work)). The first release supports the `openai`, `anthropic`, `google`, `gemini`, and `nirmata` model providers at their default endpoints, with no `spec.config.endpoint`.
 
 ### Sandbox image: the agent-executor in standalone mode
 
@@ -187,7 +187,7 @@ Run-scoped sandboxes (Phase 2) use a different prefix, so this age rule never de
 | LLM keys from Secrets | OpenShell provider; placeholder in the sandbox |
 | Per-run tokens (`X-LLM-Env`) | Per-sandbox provider; placeholder in the sandbox |
 | Remote MCP `bearer`, `apiKey`, `basic` | OpenShell provider; placeholder in the sandbox |
-| Remote MCP `oauth2` | OpenShell gateway mints the token; nothing in the sandbox |
+| Remote MCP `oauth2` | Planned: OpenShell gateway mints the token. Until the backend supports it, a `sandbox` step with an OAuth2 MCPServer fails at dispatch |
 | stdio MCP Secret env values | Sent in the resolved request; in the sandbox for one step |
 | Kubernetes credentials | None; MCP tools that need cluster access don't fit `sandbox` mode yet |
 
@@ -203,7 +203,9 @@ The per-run and OAuth2 rows depend on the follow-up spike (Phase 0). If either f
 
 ### Gateway identity and authorization
 
-The agent-executor authenticates to OpenShell with a client certificate that maps to one OpenShell principal. That principal is a Workspace Admin in each mapped workspace, since it creates providers and profiles there, and isn't a Platform Admin. OpenShell enforces workspace membership, so the principal can't act in a workspace it isn't a member of. OpenShell's docs describe no per-member limit on which image or provider a member uses within a workspace (T4 confirms this), so the gateway's own checks (the operator's image, the namespace mapping) are what keep an Agent to its workspace. The certificate is therefore a high-value credential, held only by the agent-executor. T4 records the Kubernetes RBAC the OpenShell gateway's ServiceAccount needs in workspace namespaces.
+The agent-executor authenticates to OpenShell with a client certificate that maps to one OpenShell principal. That principal is a Workspace Admin in each mapped workspace, since it creates providers and profiles there, and isn't a Platform Admin. With OIDC roles configured (see below), OpenShell enforces workspace membership, so the principal can't act in a workspace it isn't a member of. OpenShell's docs describe no per-member limit on which image or provider a member uses within a workspace (T4 confirms this), so the gateway's own checks (the operator's image, the namespace mapping) are what keep an Agent to its workspace. The certificate is therefore a high-value credential, held only by the agent-executor.
+
+OpenShell enforces workspace membership only when the gateway has OIDC role configuration (`admin_role` and `user_role`). A gateway with mTLS alone treats every authenticated caller as a Platform Admin (verified on v0.1.10), so the agent-executor's certificate can act in every workspace, and only OttoFlow's own namespace mapping keeps an Agent to its workspace. Configure OIDC roles on the OpenShell gateway for it to enforce the workspace boundary; with mTLS client certificates, also enable `mtls_auth` so the certificate carries the role. T4 records the Kubernetes RBAC the OpenShell gateway's ServiceAccount needs in workspace namespaces.
 
 ### Substrate later
 

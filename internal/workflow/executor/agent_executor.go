@@ -185,7 +185,7 @@ func (e *WorkflowExecutor) executeAgentStep(ctx context.Context, workflowRun *ot
 		if serviceNamespace == "" {
 			serviceNamespace = "ottoflow"
 		}
-		response, tokenUsage, extractedOutputs, err = e.executeAgentViaExecHTTP(ctx, workflowRun, agentCRD, agentRef, promptStr, contextData, serviceName, serviceNamespace)
+		response, tokenUsage, extractedOutputs, err = e.executeAgentViaExecHTTP(withExecStep(ctx, step.Name), workflowRun, agentCRD, agentRef, promptStr, contextData, serviceName, serviceNamespace)
 		if err != nil {
 			return nil, fmt.Errorf("agent execution failed: %w", err)
 		}

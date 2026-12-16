@@ -60,6 +60,14 @@ func (e *RoutingAgentExecutor) ExecuteAgent(ctx context.Context, agentCRD *ottof
 		return "", AgentTokenUsage{}, fmt.Errorf("agent config rejected: spec.thinking is supported only for "+
 			"modelProvider %s, not %q; remove it from this Agent", providerAnthropic, provider)
 	}
+	// Only the agent-executor's sandbox gateway runs sandbox mode, and it clears the field on the
+	// copy it sends into the sandbox. Refuse it here, so an Agent run by the CLI or by an
+	// executor with sandbox mode off doesn't silently run without isolation.
+	if agentCRD.Spec.ExecutionMode == ottoflowv1alpha1.AgentExecutionModeSandbox {
+		return "", AgentTokenUsage{}, fmt.Errorf("agent config rejected: spec.executionMode %q runs only through the "+
+			"agent-executor with sandbox mode on; use %q or remove the field to run it here",
+			ottoflowv1alpha1.AgentExecutionModeSandbox, ottoflowv1alpha1.AgentExecutionModeService)
+	}
 	if provider == "" || provider == providerNirmata {
 		return e.nirmata.ExecuteAgent(ctx, agentCRD, prompt, workflowContext, namespace)
 	}

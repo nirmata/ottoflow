@@ -163,7 +163,7 @@ test-e2e: ## Run e2e tests (expects a kube cluster; use test-e2e-kind to create 
 	# waits on cron fires give it no headroom. Well under the workflow's
 	# timeout-minutes, which also has to cover setup, so a real hang panics
 	# with a goroutine dump instead of the runner killing the job silently.
-	go test -tags e2e ./test/e2e/ -v -ginkgo.v -count=1 -timeout 20m -ginkgo.label-filter='!hardening'
+	go test -tags e2e ./test/e2e/ -v -ginkgo.v -count=1 -timeout 20m -ginkgo.label-filter='!hardening && !sandbox'
 
 .PHONY: test-e2e-hardening
 test-e2e-hardening: ## Run only the hardening e2e specs (expects a kube cluster; see test-e2e).
@@ -182,6 +182,26 @@ test-e2e-kind: ## Ensure a kind cluster exists, then run e2e tests with webhooks
 		echo "Kind cluster '$(KIND_CLUSTER)' already exists"; \
 	fi
 	$(MAKE) test-e2e
+
+OPENSHELL_KIND_CLUSTER ?= ottoflow-openshell
+OPENSHELL_KIND_KUBECONFIG = $(LOCALBIN)/openshell-kind/$(OPENSHELL_KIND_CLUSTER)/kubeconfig
+.PHONY: test-e2e-sandbox
+test-e2e-sandbox: ## Run the agent sandbox e2e spec on the cluster from `make openshell-kind` (kept after the run).
+	# A kubeconfig for the harness cluster only, so the suite never touches another context.
+	@mkdir -p $(dir $(OPENSHELL_KIND_KUBECONFIG))
+	kind get kubeconfig --name $(OPENSHELL_KIND_CLUSTER) > $(OPENSHELL_KIND_KUBECONFIG)
+	KUBECONFIG=$(OPENSHELL_KIND_KUBECONFIG) KIND_CLUSTER=$(OPENSHELL_KIND_CLUSTER) E2E_SANDBOX=1 \
+		SKIP_PROMETHEUS_OPERATOR=1 \
+		go test -tags e2e ./test/e2e/ -v -ginkgo.v -count=1 -timeout 30m -ginkgo.label-filter='sandbox'
+
+.PHONY: openshell-kind
+openshell-kind: ## Create a kind cluster with Calico, agent-sandbox, and the OpenShell gateway, then check a sandbox over ForwardTcp.
+	./hack/openshell-kind.sh up
+	./hack/openshell-kind.sh verify
+
+.PHONY: openshell-kind-delete
+openshell-kind-delete: ## Delete the OpenShell kind cluster.
+	./hack/openshell-kind.sh down
 
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter
