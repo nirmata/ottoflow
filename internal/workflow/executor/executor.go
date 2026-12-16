@@ -1180,7 +1180,9 @@ func (e *WorkflowExecutor) checkpointCleanup(ctx context.Context, workflow *otto
 		// redaction evaluateWorkflowOutputs applies only covers the copy marshaled to
 		// Status, not this map. See redactSensitiveContext for why every context-persisting
 		// write path (this one included) must redact its own copy.
-		redactedContext := redactSensitiveContext(e.contextManager.GetContext(), sensitiveOutputNames(workflow))
+		sensitiveNames := sensitiveOutputNames(workflow)
+		maps.Copy(sensitiveNames, e.stepTemplateSensitiveOutputNames(ctx, workflow, workflowRun))
+		redactedContext := redactSensitiveContext(e.contextManager.GetContext(), sensitiveNames)
 
 		snapshotName, err := e.checkpointManager.SaveAuditSnapshot(ctx, CheckpointSnapshot{
 			Version:        1,
