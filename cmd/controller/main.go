@@ -80,6 +80,7 @@ func main() {
 	var legacyRunnerClusterRole, legacyRunnerServiceAccount string
 	var agentExecutorCallerClusterRole string
 	var runnerConfigMapWriterClusterRole string
+	var runnerAgentUserClusterRole string
 	var workflowRunnerAgentExecutorCASecret string
 	var secretSourceNamespace string
 	var workflowRunnerImagePullSecrets string
@@ -135,6 +136,9 @@ func main() {
 	flag.StringVar(&runnerConfigMapWriterClusterRole, "runner-configmap-writer-cluster-role",
 		os.Getenv("RUNNER_CONFIGMAP_WRITER_CLUSTER_ROLE"),
 		"ClusterRole bound per run namespace to give runners ConfigMap write access there; empty disables (optional).")
+	flag.StringVar(&runnerAgentUserClusterRole, "runner-agent-user-cluster-role",
+		os.Getenv("RUNNER_AGENT_USER_CLUSTER_ROLE"),
+		"ClusterRole bound per run namespace so runners may use Agents in that namespace; empty disables (optional).")
 	flag.StringVar(&agentExecutorCallerClusterRole, "agent-executor-caller-cluster-role",
 		os.Getenv("AGENT_EXECUTOR_CALLER_CLUSTER_ROLE"),
 		"ClusterRole name for agent-executor caller RBAC; empty disables (optional).")
@@ -454,6 +458,7 @@ func main() {
 		RunnerClusterRole:          workflowRunnerClusterRole,
 		AgentExecutorCallerRole:    agentExecutorCallerClusterRole,
 		RunnerConfigMapWriterRole:  runnerConfigMapWriterClusterRole,
+		RunnerAgentUserRole:        runnerAgentUserClusterRole,
 		AgentExecutorCASecret:      workflowRunnerAgentExecutorCASecret,
 		AgentExecutorNamespace:     agentExecutorNamespace,
 		SecretSourceNamespace:      secretSourceNamespace,
