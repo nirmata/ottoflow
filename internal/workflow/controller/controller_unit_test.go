@@ -3791,6 +3791,70 @@ func TestBuildWorkflowRunnerJob_ShutdownGraceAndHardStop(t *testing.T) {
 	}
 }
 
+// OpenShift's restricted-v2 SCC rejects a pod whose fixed UID is outside the namespace range, so a
+// 0 ID must leave the field unset while runAsNonRoot stays on.
+func TestBuildWorkflowRunnerJob_RunAsIDs(t *testing.T) {
+	for name, tc := range map[string]struct {
+		user, group int64
+	}{
+		"fixed":    {user: 65532, group: 65532},
+		"platform": {},
+		"uid only": {user: 1000},
+	} {
+		t.Run(name, func(t *testing.T) {
+			wr := &ottoflowv1alpha1.WorkflowRun{
+				ObjectMeta: metav1.ObjectMeta{Name: "runas-run", Namespace: defaultNamespace},
+				Spec:       ottoflowv1alpha1.WorkflowRunSpec{WorkflowRef: ottoflowv1alpha1.WorkflowRef{Name: "wf"}},
+			}
+			r := &WorkflowRunReconciler{
+				Client: fake.NewClientBuilder().WithScheme(unitTestScheme).WithObjects(wr).Build(),
+				Scheme: unitTestScheme,
+				RunnerConfig: RunnerConfig{
+					RunnerServiceAccount: "controller-manager",
+					RunAsUser:            tc.user,
+					RunAsGroup:           tc.group,
+				},
+			}
+			job, err := r.buildWorkflowRunnerJob(context.Background(), wr, &ottoflowv1alpha1.Workflow{})
+			if err != nil {
+				t.Fatalf("buildWorkflowRunnerJob: %v", err)
+			}
+			want := func(id int64) *int64 {
+				if id == 0 {
+					return nil
+				}
+				return &id
+			}
+			pod := job.Spec.Template.Spec.SecurityContext
+			ctr := job.Spec.Template.Spec.Containers[0].SecurityContext
+			for field, got := range map[string]struct{ got, want *int64 }{
+				"pod runAsUser":       {pod.RunAsUser, want(tc.user)},
+				"pod runAsGroup":      {pod.RunAsGroup, want(tc.group)},
+				"container runAsUser": {ctr.RunAsUser, want(tc.user)},
+			} {
+				if ptrStr(got.got) != ptrStr(got.want) {
+					t.Errorf("%s = %v, want %v", field, ptrStr(got.got), ptrStr(got.want))
+				}
+			}
+			if pod.FSGroup != nil || ctr.RunAsGroup != nil {
+				t.Errorf("fsGroup = %v, container runAsGroup = %v, want both unset", ptrStr(pod.FSGroup), ptrStr(ctr.RunAsGroup))
+			}
+			for field, v := range map[string]*bool{"pod": pod.RunAsNonRoot, "container": ctr.RunAsNonRoot} {
+				if v == nil || !*v {
+					t.Errorf("%s runAsNonRoot = %v, want true", field, v)
+				}
+			}
+		})
+	}
+}
+
+func ptrStr(p *int64) string {
+	if p == nil {
+		return "<nil>"
+	}
+	return strconv.FormatInt(*p, 10)
+}
+
 const liveBindingUID types.UID = "new-uid"
 
 // staleUIDClient serves the binding as an old incarnation (old UID, old roleRef) while the
