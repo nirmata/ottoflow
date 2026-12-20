@@ -209,7 +209,7 @@ func buildMCPClientConfig(ctx context.Context, k8sClient client.Client, mcpServe
 		if mcpServer.Spec.Auth != nil {
 			authCfg, oauthCfg, err := resolveAuthConfigs(ctx, k8sClient, mcpServer, useAPISecretAccess)
 			if err != nil {
-				return cfg, err
+				return cfg, fmt.Errorf("MCPServer %s/%s auth: %w", mcpServer.Namespace, mcpServer.Name, err)
 			}
 			cfg.Auth = authCfg
 			cfg.OAuthConfig = oauthCfg

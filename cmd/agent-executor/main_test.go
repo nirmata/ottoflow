@@ -169,3 +169,18 @@ func TestCreateStandaloneServer(t *testing.T) {
 		t.Errorf("GET %s = %d, want 200", healthzPath, rr.Code)
 	}
 }
+
+func TestNamespaceSet(t *testing.T) {
+	got := namespaceSet(" team-a, ,shared ,")
+	if len(got) != 2 {
+		t.Fatalf("namespaceSet = %v, want team-a and shared", got)
+	}
+	for _, ns := range []string{"team-a", "shared"} {
+		if _, ok := got[ns]; !ok {
+			t.Errorf("namespaceSet lacks %q: %v", ns, got)
+		}
+	}
+	if len(namespaceSet("")) != 0 {
+		t.Error("an empty flag must allow no extra namespace")
+	}
+}
