@@ -18,8 +18,8 @@ import (
 	"github.com/nirmata/ottoflow/internal/auth"
 )
 
-// NewSecretRefPolicyClient wraps c so that a Get of a *corev1.Secret outside the authenticated
-// caller's namespace and allowed is refused: the controller's validateSecretRefPolicy rule, applied
+// NewSecretRefPolicyClient wraps c so that a Get of a *corev1.Secret in neither the authenticated
+// caller's namespace nor allowed is refused: the controller's validateSecretRefPolicy rule, applied
 // at the read. The runner's ServiceAccount is in the run's namespace.
 func NewSecretRefPolicyClient(c client.Client, allowed map[string]struct{}) client.Client {
 	return &secretRefPolicyClient{Client: c, allowed: allowed}
@@ -52,8 +52,8 @@ func (c *secretRefPolicyClient) checkNamespace(ctx context.Context, key client.O
 		return nil
 	}
 	return fmt.Errorf("secret %s is not in the caller's namespace %q, and namespace %q is not in the agent-executor's "+
-		"--secret-ref-allowed-namespaces: use a Secret in namespace %q (for an env secretKeyRef, an MCPServer in "+
-		"that namespace), or have an operator add %q to --secret-ref-allowed-namespaces on both the controller "+
-		"and the agent-executor",
+		"--secret-ref-allowed-namespaces: use a Secret in namespace %q (for an env secretKeyRef, an Agent and its "+
+		"MCPServer in that namespace), or have an operator add %q to --secret-ref-allowed-namespaces on both the "+
+		"controller and the agent-executor",
 		key, callerNamespace, key.Namespace, callerNamespace, key.Namespace)
 }
