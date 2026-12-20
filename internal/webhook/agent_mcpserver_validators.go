@@ -36,10 +36,20 @@ var agentConfigKeysReadByDefaultExecutor = map[string]struct{}{
 type AgentValidator struct{}
 
 func (v *AgentValidator) ValidateCreate(ctx context.Context, a *ottoflowv1alpha1.Agent) (admission.Warnings, error) {
-	return validateAgentConfig(a), nil
+	return validateAgentConfig(a), validateAgentExecutionMode(a)
 }
 func (v *AgentValidator) ValidateUpdate(ctx context.Context, oldA, a *ottoflowv1alpha1.Agent) (admission.Warnings, error) {
-	return validateAgentConfig(a), nil
+	return validateAgentConfig(a), validateAgentExecutionMode(a)
+}
+
+// validateAgentExecutionMode rejects executionMode sandbox, which no backend implements yet,
+// so an Agent that asks for isolation never runs without it.
+func validateAgentExecutionMode(a *ottoflowv1alpha1.Agent) error {
+	if a != nil && a.Spec.ExecutionMode == ottoflowv1alpha1.AgentExecutionModeSandbox {
+		return fmt.Errorf("spec.executionMode %q is not supported yet; use %q or remove the field",
+			ottoflowv1alpha1.AgentExecutionModeSandbox, ottoflowv1alpha1.AgentExecutionModeService)
+	}
+	return nil
 }
 
 // validateAgentConfig warns about an unsupported modelProvider, a non-empty spec.thinking on a
