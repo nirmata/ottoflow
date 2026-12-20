@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -169,6 +170,18 @@ func TestAgentExecutorSandbox_On(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("namespaces.yaml = %v, want %v", got, want)
+	}
+}
+
+// Without a repository override, sandboxes run the release agent-executor-sandbox image.
+func TestAgentExecutorSandbox_DefaultRepository(t *testing.T) {
+	r, err := renderSandbox(t, strings.Replace(sandboxOnValues, "repository: "+sandboxRepo+"\n", "", 1))
+	if err != nil {
+		t.Fatalf("helm template failed: %v", err)
+	}
+	want := "--sandbox-executor-image=ghcr.io/nirmata/ottoflow/agent-executor-sandbox@" + sandboxDigest
+	if !slices.Contains(r.pod.Containers[0].Args, want) {
+		t.Errorf("arg %q missing from %v", want, r.pod.Containers[0].Args)
 	}
 }
 

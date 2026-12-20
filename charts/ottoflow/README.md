@@ -150,8 +150,8 @@ Runner Jobs run under a least-privilege `ottoflow-runner-role` ClusterRole, sepa
 | `agentExecutor.sandbox.enabled` | Run Agents with `executionMode: sandbox` in OpenShell sandboxes. Requires an installed OpenShell gateway, which this chart doesn't install | `false` |
 | `agentExecutor.sandbox.openshell.endpoint` | OpenShell gateway gRPC endpoint (`host:port`). Required when sandbox mode is on | `""` |
 | `agentExecutor.sandbox.openshell.clientCertSecret` | Existing Secret with the agent-executor's client certificate (`tls.crt`, `tls.key`) and the gateway CA (`ca.crt`), mounted at `/etc/ottoflow/openshell-tls`. Required when sandbox mode is on | `""` |
-| `agentExecutor.sandbox.executorImage.repository` | Image every sandbox runs. Required when sandbox mode is on | `""` |
-| `agentExecutor.sandbox.executorImage.digest` | Digest of the sandbox image (`sha256:<64 hex characters>`). Required when sandbox mode is on | `""` |
+| `agentExecutor.sandbox.executorImage.repository` | Image every sandbox runs. It needs `/bin/sh` and the agent-executor binary at `/ko-app/agent-executor`, which the release `agent-executor-sandbox` image has | `ghcr.io/nirmata/ottoflow/agent-executor-sandbox` |
+| `agentExecutor.sandbox.executorImage.digest` | Digest of the sandbox image (`sha256:<64 hex characters>`), for example from `crane digest ghcr.io/nirmata/ottoflow/agent-executor-sandbox:<chart appVersion>`. Required when sandbox mode is on | `""` |
 | `agentExecutor.sandbox.workspaces.namespaces` | Explicit namespace-to-workspace entries (`namespace: workspace`); they take precedence over the same-name rule | `{}` |
 | `agentExecutor.sandbox.workspaces.sameName` | Map each namespace to the OpenShell workspace of the same name. Maps only namespaces that are valid workspace names: DNS labels of at most 19 characters with no `--`. Any other namespace needs an explicit entry | `false` |
 | `agentExecutor.sandbox.extraEgressHosts` | Extra hosts a namespace's sandboxes may reach, keyed by namespace: a list of `host`, optional `port` (default `443`), and optional `access` (`read-only`, `read-write`, or `full`; default `read-only`) | `{}` |

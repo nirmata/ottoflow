@@ -126,17 +126,21 @@ rbac:
 	return path
 }
 
-// sandboxBaseImage gives the sandbox executor image the /bin/sh the OpenShell supervisor needs
-// to start a workload; the release image's base has no shell.
-const sandboxBaseImage = "cgr.dev/chainguard/busybox@" +
-	"sha256:d384a5f2b5d623cac874d0533fca06ade29325dc57369b72617668c31f5473ef"
-
+// buildSandboxExecutorImage builds the release agent-executor-sandbox image with its Makefile
+// target, for the node's platform, and loads it into the kind cluster.
 func buildSandboxExecutorImage() string {
 	GinkgoHelper()
-	Expect(os.Setenv("KO_DEFAULTBASEIMAGE", sandboxBaseImage)).To(Succeed())
-	defer func() { _ = os.Unsetenv("KO_DEFAULTBASEIMAGE") }()
-	ref, err := buildAndLoadLocalImageResult("github.com/nirmata/ottoflow/cmd/agent-executor")
+	args := []string{"-s", "ko-build-agent-executor-sandbox", "KO_DOCKER_REPO=ko.local",
+		"SANDBOX_EXECUTOR_PLATFORMS=" + os.Getenv("KO_DEFAULTPLATFORMS")}
+	if ko, err := exec.LookPath("ko"); err == nil {
+		args = append(args, "KO="+ko)
+	}
+	out, err := utils.Run(exec.Command("make", args...))
 	Expect(err).NotTo(HaveOccurred())
+	lines := utils.GetNonEmptyLines(string(out))
+	Expect(lines).NotTo(BeEmpty())
+	ref := lines[len(lines)-1]
+	Expect(utils.LoadImageToKindClusterWithName(ref)).To(Succeed())
 	return ref
 }
 

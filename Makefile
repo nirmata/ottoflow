@@ -38,6 +38,13 @@ MANAGER_IMPORT_PATH = github.com/nirmata/ottoflow/cmd/controller
 AGENT_EXECUTOR_IMPORT_PATH = github.com/nirmata/ottoflow/cmd/agent-executor
 WORKFLOW_RUNNER_IMPORT_PATH = github.com/nirmata/ottoflow/cmd/workflow-runner
 SERVE_A2A_IMPORT_PATH = github.com/nirmata/ottoflow/cmd/serve-a2a
+# The agent-executor-sandbox image is agent-executor on a base with /bin/sh, which the OpenShell
+# supervisor uses to start the sandbox command. A multi-arch index, pinned by digest.
+SANDBOX_EXECUTOR_BASE_IMAGE ?= cgr.dev/chainguard/busybox@sha256:d384a5f2b5d623cac874d0533fca06ade29325dc57369b72617668c31f5473ef
+SANDBOX_EXECUTOR_PLATFORMS ?= linux/amd64,linux/arm64
+# --bare names the image after KO_DOCKER_REPO, so the binary keeps its /ko-app/agent-executor path.
+KO_SANDBOX_EXECUTOR = KO_DOCKER_REPO=$(KO_DOCKER_REPO)/agent-executor-sandbox \
+	KO_DEFAULTBASEIMAGE=$(SANDBOX_EXECUTOR_BASE_IMAGE) $(KO) build --bare --platform=$(SANDBOX_EXECUTOR_PLATFORMS) $(KO_TAGS)
 # Image tag for ko (semantic: repo tag or 0.0.0-dev-<sha>; override with IMAGE_TAG=)
 KO_TAGS := -t $(IMAGE_TAG)
 
@@ -324,11 +331,12 @@ run: manifests generate fmt vet ## Run a controller from your host (creates otto
 # otherwise 0.0.0-g<short-sha>. Override with IMAGE_TAG= when running make.
 # Set KO_DOCKER_REPO to your container registry. For local testing use KO_DOCKER_REPO=ko.local.
 .PHONY: ko-build
-ko-build: ko ## Build container images with ko (manager, agent-executor, workflow-runner, serve-a2a).
+ko-build: ko ## Build container images with ko (manager, agent-executor, agent-executor-sandbox, workflow-runner, serve-a2a).
 	KO_DOCKER_REPO=$(KO_DOCKER_REPO) $(KO) build --push=false --base-import-paths --platform=linux/amd64,linux/arm64 $(KO_TAGS) $(MANAGER_IMPORT_PATH)
 	KO_DOCKER_REPO=$(KO_DOCKER_REPO) $(KO) build --push=false --base-import-paths --platform=linux/amd64,linux/arm64 $(KO_TAGS) $(AGENT_EXECUTOR_IMPORT_PATH)
 	KO_DOCKER_REPO=$(KO_DOCKER_REPO) $(KO) build --push=false --base-import-paths --platform=linux/amd64,linux/arm64 $(KO_TAGS) $(WORKFLOW_RUNNER_IMPORT_PATH)
 	KO_DOCKER_REPO=$(KO_DOCKER_REPO) $(KO) build --push=false --base-import-paths --platform=linux/amd64,linux/arm64 $(KO_TAGS) $(SERVE_A2A_IMPORT_PATH)
+	$(KO_SANDBOX_EXECUTOR) --push=false $(AGENT_EXECUTOR_IMPORT_PATH)
 
 .PHONY: ko-build-manager
 ko-build-manager: ko ## Build manager container image with ko.
@@ -337,6 +345,10 @@ ko-build-manager: ko ## Build manager container image with ko.
 .PHONY: ko-build-agent-executor
 ko-build-agent-executor: ko ## Build agent-executor container image with ko.
 	KO_DOCKER_REPO=$(KO_DOCKER_REPO) $(KO) build --push=false --base-import-paths --platform=linux/amd64,linux/arm64 $(KO_TAGS) $(AGENT_EXECUTOR_IMPORT_PATH)
+
+.PHONY: ko-build-agent-executor-sandbox
+ko-build-agent-executor-sandbox: ko ## Build the agent-executor-sandbox image with ko (KO_DOCKER_REPO=ko.local loads it into Docker).
+	$(KO_SANDBOX_EXECUTOR) --push=false $(AGENT_EXECUTOR_IMPORT_PATH)
 
 .PHONY: ko-build-workflow-runner
 ko-build-workflow-runner: ko ## Build workflow-runner container image with ko.
@@ -348,6 +360,7 @@ ko-push: ko ## Build and push container images with ko.
 	KO_DOCKER_REPO=$(KO_DOCKER_REPO) $(KO) build --base-import-paths --push --platform=linux/amd64,linux/arm64 $(KO_TAGS) $(AGENT_EXECUTOR_IMPORT_PATH)
 	KO_DOCKER_REPO=$(KO_DOCKER_REPO) $(KO) build --base-import-paths --push --platform=linux/amd64,linux/arm64 $(KO_TAGS) $(WORKFLOW_RUNNER_IMPORT_PATH)
 	KO_DOCKER_REPO=$(KO_DOCKER_REPO) $(KO) build --base-import-paths --push --platform=linux/amd64,linux/arm64 $(KO_TAGS) $(SERVE_A2A_IMPORT_PATH)
+	$(KO_SANDBOX_EXECUTOR) --push $(AGENT_EXECUTOR_IMPORT_PATH)
 
 .PHONY: ko-push-manager
 ko-push-manager: ko ## Build and push manager container image with ko.
