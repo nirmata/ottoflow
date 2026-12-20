@@ -233,9 +233,8 @@ func (d *SandboxDispatcher) dispatch(
 	return resp, nil
 }
 
-// authorize checks that the caller's ServiceAccount may use the Agent. The invoke grant the
-// middleware checks is one grant in the release namespace, so it doesn't bound which namespace's
-// Agents a caller names.
+// authorize checks that the caller may use the Agent. The exec handler runs the same check
+// first; repeating it here keeps the dispatcher from starting a sandbox for any caller it is given.
 func (d *SandboxDispatcher) authorize(ctx context.Context, agentCRD *ottoflowv1alpha1.Agent) error {
 	caller, ok := auth.CallerFromContext(ctx)
 	user := caller.User
@@ -264,7 +263,6 @@ func (d *SandboxDispatcher) authorize(ctx context.Context, agentCRD *ottoflowv1a
 	}
 	return nil
 }
-
 
 func (d *SandboxDispatcher) cleanup(namespace string, h *sandbox.Handle) {
 	ctx, cancel := context.WithTimeout(context.Background(), sandboxCleanupTimeout)
