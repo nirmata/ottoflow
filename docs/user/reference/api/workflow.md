@@ -125,7 +125,7 @@ No additional fields. Use `expressions` and `outputs` to compute and publish val
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `agentRef.name` | string | Yes | Name of the Agent CRD. |
-| `agentRef.namespace` | string | No | Namespace of the Agent (default: workflow namespace). |
+| `agentRef.namespace` | string | No | Namespace of the Agent (default: workflow namespace). Another namespace needs a grant there; see [Use an Agent in another namespace](../../rbac-secret-access.md#use-an-agent-in-another-namespace). |
 | `agentRef.additionalPrompts` | []string | No | Prompts appended to agent system prompt; each entry is evaluated as one CEL expression (quote plain text as a CEL string). |
 
 #### mcpToolCall

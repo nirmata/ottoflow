@@ -18,13 +18,20 @@ import (
 	"slices"
 	"strings"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	authorizationv1client "k8s.io/client-go/kubernetes/typed/authorization/v1"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	ottoflowv1alpha1 "github.com/nirmata/ottoflow/api/v1alpha1"
 	"github.com/nirmata/ottoflow/internal/agent"
+	"github.com/nirmata/ottoflow/internal/auth"
 )
+
+// agentUseVerb is the verb a caller needs on agents.ottoflow.nirmata.io in the Agent's namespace.
+const agentUseVerb = "use"
 
 // nirmataProvider is the model provider name for Nirmata-hosted LLMs.
 const nirmataProvider = "nirmata"
@@ -35,11 +42,15 @@ const nirmataProvider = "nirmata"
 // It does not use taskupdate.Manager and avoids O(N²) memory growth from accumulating task state.
 type ExecHandler struct {
 	agentExecutor *OttoFlowAgentExecutor
+	sar           authorizationv1client.SubjectAccessReviewInterface
 }
 
-// NewExecHandler creates an ExecHandler backed by the given OttoFlowAgentExecutor.
-func NewExecHandler(agentExecutor *OttoFlowAgentExecutor) *ExecHandler {
-	return &ExecHandler{agentExecutor: agentExecutor}
+// NewExecHandler creates an ExecHandler backed by the given OttoFlowAgentExecutor. sar checks that
+// the authenticated caller may use the requested Agent.
+func NewExecHandler(
+	agentExecutor *OttoFlowAgentExecutor, sar authorizationv1client.SubjectAccessReviewInterface,
+) *ExecHandler {
+	return &ExecHandler{agentExecutor: agentExecutor, sar: sar}
 }
 
 // ServeHTTP handles POST /{namespace}/{agentName} (after /api/exec prefix is stripped).
@@ -56,6 +67,11 @@ func (h *ExecHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	namespace, agentName := parts[0], parts[1]
+
+	if code, err := h.authorizeAgentUse(r.Context(), namespace, agentName); err != nil {
+		writeExecError(w, err.Error(), code)
+		return
+	}
 
 	var req ExecRequest
 	if !decodeExecBody(w, r, &req) {
@@ -147,6 +163,38 @@ func serveAgentExec(
 	}); err != nil {
 		klog.V(2).InfoS("Failed to encode exec response", "error", err)
 	}
+}
+
+// authorizeAgentUse checks the caller may use the Agent in the Agent's namespace. The caller gate in
+// the middleware is one grant in the release namespace, so it does not bound which namespace's
+// Agents a caller names, and the agent executor reads the Agent with its own permissions.
+func (h *ExecHandler) authorizeAgentUse(ctx context.Context, namespace, agentName string) (int, error) {
+	caller, ok := auth.CallerFromContext(ctx)
+	if !ok || caller.User == "" {
+		return http.StatusUnauthorized, errors.New("no authenticated caller")
+	}
+	group := ottoflowv1alpha1.GroupVersion.Group
+	sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+		User:   caller.User,
+		Groups: caller.Groups,
+		ResourceAttributes: &authorizationv1.ResourceAttributes{
+			Namespace: namespace,
+			Verb:      agentUseVerb,
+			Group:     group,
+			Resource:  "agents",
+			Name:      agentName,
+		},
+	}}
+	res, err := h.sar.Create(ctx, sar, metav1.CreateOptions{})
+	if err != nil {
+		klog.V(2).InfoS("SubjectAccessReview for agent use failed", "namespace", namespace, "agent", agentName, "error", err)
+		return http.StatusInternalServerError, fmt.Errorf("permission check failed: %w", err)
+	}
+	if !res.Status.Allowed {
+		return http.StatusForbidden, fmt.Errorf("%s may not use agents.%s %q in namespace %s: grant it %q on agents.%s "+
+			"in that namespace", caller.User, group, agentName, namespace, agentUseVerb, group)
+	}
+	return 0, nil
 }
 
 // secretAccessHint names the Helm grant, but only for a denied Secret read.

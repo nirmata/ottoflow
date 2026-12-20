@@ -139,6 +139,9 @@ spec:
         {{- end }}
         {{- if .Values.agentExecutor.enabled }}
         - --agent-executor-caller-cluster-role={{ printf "%s-agent-executor-caller" (include "ottoflow.fullname" .) }}
+        {{- if .Values.rbac.create }}
+        - --runner-agent-user-cluster-role={{ include "ottoflow.fullname" . }}-agent-user
+        {{- end }}
         - --agent-executor-service-name={{ include "ottoflow.agentExecutor.fullname" . }}
         - --agent-executor-namespace={{ include "ottoflow.namespace" . }}
         {{- if and .Values.agentExecutor.tls.internal.enabled (not .Values.agentExecutor.tls.secretName) }}
