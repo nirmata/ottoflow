@@ -190,6 +190,9 @@ func (d *SandboxDispatcher) dispatch(
 	if err != nil {
 		return nil, fail(stageResolve, http.StatusBadRequest, err)
 	}
+	active := metrics.SandboxesActive.WithLabelValues(ns)
+	active.Inc()
+	defer active.Dec()
 	prepared, err := d.backend.Prepare(ctx, sandbox.PrepareRequest{
 		Workspace:   workspace,
 		Credentials: sr.creds,
@@ -210,9 +213,6 @@ func (d *SandboxDispatcher) dispatch(
 		return nil, fail(stagePrepare, http.StatusInternalServerError, err)
 	}
 
-	active := metrics.SandboxesActive.WithLabelValues(ns)
-	active.Inc()
-	defer active.Dec()
 	start := d.now()
 	ready := false
 	resp, err := d.backend.Run(ctx, prepared.Handle, sandbox.RunRequest{
