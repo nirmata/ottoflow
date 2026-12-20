@@ -21,7 +21,7 @@ import (
 // Inject a mock in tests to avoid a real Prometheus server.
 // Signature matches prometheusv1.API so real API can be assigned.
 type prometheusQueryAPI interface {
-	Query(ctx context.Context, query string, ts time.Time, opts ...prometheusv1.Option) (model.Value, prometheusv1.Warnings, error)
+	Query(ctx context.Context, query string, ts time.Time, opts ...prometheusv1.Option) (model.Value, prometheusv1.Warnings, prometheusv1.Infos, error)
 }
 
 // HTTPPrometheusClient queries a Prometheus server over its v1 HTTP API.
@@ -50,7 +50,7 @@ func NewHTTPPrometheusClientWithAPI(api prometheusQueryAPI) *HTTPPrometheusClien
 
 // Query executes a PromQL instant query at the given timestamp.
 func (c *HTTPPrometheusClient) Query(ctx context.Context, query string, ts time.Time) (PrometheusResult, error) {
-	result, warnings, err := c.api.Query(ctx, query, ts)
+	result, warnings, _, err := c.api.Query(ctx, query, ts)
 	if err != nil {
 		return nil, fmt.Errorf("prometheus query %q: %w", query, err)
 	}
