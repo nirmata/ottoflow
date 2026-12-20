@@ -108,6 +108,7 @@ The controller is the main OttoFlow manager process (e.g. `controller` or `/ko-a
 | `--workflow-runner-image-pull-secrets` | `WORKFLOW_RUNNER_IMAGE_PULL_SECRETS` | (empty) | Comma-separated Secret names for runner pod `imagePullSecrets` |
 | `--workflow-runner-image-pull-policy` | `WORKFLOW_RUNNER_IMAGE_PULL_POLICY` | `IfNotPresent` | Runner container `imagePullPolicy` |
 | `--workflow-runner-pod-labels-part-of` | `WORKFLOW_RUNNER_POD_LABELS_PART_OF` | (empty) | Value for runner pod label `app.kubernetes.io/part-of` (default in code: `ottoflow`) |
+| `--workflow-runner-run-as-user` / `--workflow-runner-run-as-group` | | `65532` | Runner pod `runAsUser` / `runAsGroup`; `0` omits the field so the platform (for example OpenShift `restricted-v2`) or the image assigns it |
 | `--workflow-runner-ttl-seconds-after-finished` | | `0` (= 3600) | Seconds before finished runner Jobs are deleted |
 | `--workflow-runner-llm-credentials-secret` | `WORKFLOW_RUNNER_LLM_CREDENTIALS_SECRET` | (empty) | Secret for LLM credential injection into runner Jobs; empty disables |
 | `--agent-sandbox-enabled` | | `false` | Admit Agents with `spec.executionMode: sandbox`. The chart sets it when `agentExecutor.sandbox.enabled` is true |
