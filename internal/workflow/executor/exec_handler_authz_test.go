@@ -12,6 +12,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -20,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	ottoflowv1alpha1 "github.com/nirmata/ottoflow/api/v1alpha1"
@@ -104,8 +106,19 @@ func TestExecHandlerAgentUseAllowed(t *testing.T) {
 }
 
 func TestExecHandlerAgentUseDenied(t *testing.T) {
+	var logs bytes.Buffer
+	klog.LogToStderr(false)
+	klog.SetOutput(&logs)
+	t.Cleanup(func() { klog.SetOutput(os.Stderr); klog.LogToStderr(true) })
+
 	h, mock, _ := authzHandler(t, false, nil)
 	rr := postExec(withCaller(h, testCaller), "/team-b/helper")
+	klog.Flush()
+	if line := logs.String(); !strings.HasPrefix(line, "W") ||
+		!strings.Contains(line, testCaller.User) || !strings.Contains(line, "agents.ottoflow.nirmata.io/helper") ||
+		!strings.Contains(line, "namespace team-b") {
+		t.Fatalf("denial log = %q, want a warning naming the caller, agent, and namespace", line)
+	}
 	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "may not use agents.ottoflow.nirmata.io") {
 		t.Fatalf("code = %d, body %s; want 403 naming the missing grant", rr.Code, rr.Body)
 	}
@@ -129,8 +142,8 @@ func TestExecHandlerAgentUseDeniedBeforeLookup(t *testing.T) {
 func TestExecHandlerAgentUseReviewError(t *testing.T) {
 	h, mock, _ := authzHandler(t, true, errors.New("apiserver unavailable"))
 	rr := postExec(withCaller(h, testCaller), "/team-b/helper")
-	if rr.Code != http.StatusInternalServerError || !strings.Contains(rr.Body.String(), "permission check failed") {
-		t.Fatalf("code = %d, body %s; want 500 permission check failed", rr.Code, rr.Body)
+	if rr.Code != http.StatusServiceUnavailable || !strings.Contains(rr.Body.String(), "permission check failed") {
+		t.Fatalf("code = %d, body %s; want 503 permission check failed", rr.Code, rr.Body)
 	}
 	if len(mock.GetCallHistory()) != 0 {
 		t.Fatal("agent ran after a failed check")

@@ -198,8 +198,17 @@ func (e *WorkflowExecutor) executeAgentViaExecHTTP(
 			continue
 		}
 
-		// Any HTTP response means the request was received; a 5xx from the exec
-		// handler is written only after the agent ran. Never retry it: that would run the agent again.
+		// The exec handler returns 503 only before the agent runs (a failed permission
+		// check), so a retry cannot run the agent twice.
+		if resp.StatusCode == http.StatusServiceUnavailable && attempt < execHTTPMaxRetries-1 && ctx.Err() == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			klog.V(2).InfoS("Agent exec permission check unavailable, retrying",
+				"attempt", attempt+1, "of", execHTTPMaxRetries)
+			continue
+		}
+		// Any other HTTP response is written after the agent ran, or is final. Never
+		// retry it: that could run the agent again.
 		break
 	}
 
@@ -313,8 +322,8 @@ func buildLLMEnvMap(allowlist []string) map[string]string {
 // isRetryableExecErr reports whether err is a failure to connect, so no request
 // bytes can have reached agent-executor and a retry cannot run the agent twice.
 // The exec endpoint is not idempotent (agents may call MCP tools and spend LLM
-// tokens), so post-send failures (EOF, connection reset, write errors, 5xx) are
-// final. The check is on the dial phase rather than on the error type, because a
+// tokens), so post-send failures (EOF, connection reset, write errors, 5xx other
+// than 503) are final. The check is on the dial phase rather than on the error type, because a
 // dial timeout surfaces as either DeadlineExceeded or a raw OS timeout depending
 // on a race.
 func isRetryableExecErr(err error) bool {

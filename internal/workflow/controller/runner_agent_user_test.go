@@ -11,11 +11,13 @@ import (
 	"context"
 	"testing"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -115,5 +117,22 @@ func TestRunnerBindingSweep_RemovesAgentUserBinding(t *testing.T) {
 	r.sweepRunnerBindings(context.Background())
 	if _, err := getAgentUserBinding(c); !apierrors.IsNotFound(err) {
 		t.Fatalf("agent user RoleBinding survived the sweep: err = %v", err)
+	}
+}
+
+// A run whose Job was created before the agent-user binding existed still gets the binding.
+func TestReconcile_ExistingJob_EnsuresAgentUserBinding(t *testing.T) {
+	wr, objs := existingJobFixture(batchv1.JobStatus{Active: 1})
+	c := fake.NewClientBuilder().WithScheme(unitTestScheme).WithStatusSubresource(wr).WithObjects(objs...).Build()
+	if _, err := agentUserReconciler(c).Reconcile(context.Background(),
+		ctrl.Request{NamespacedName: client.ObjectKeyFromObject(wr)}); err != nil {
+		t.Fatal(err)
+	}
+	rb, err := getAgentUserBinding(c)
+	if err != nil {
+		t.Fatalf("agent-user binding not created for run with existing Job: %v", err)
+	}
+	if rb.RoleRef.Name != agentUserRole {
+		t.Errorf("roleRef = %+v, want ClusterRole %s", rb.RoleRef, agentUserRole)
 	}
 }
