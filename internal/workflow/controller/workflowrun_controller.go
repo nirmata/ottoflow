@@ -74,6 +74,9 @@ type RunnerConfig struct {
 	ImagePullSecrets       string // comma-separated Secret names for runner pod imagePullSecrets; empty disables
 	ImagePullPolicy        string // runner Job imagePullPolicy; empty defaults to IfNotPresent
 	PodLabelsPartOf        string // value for runner pod label app.kubernetes.io/part-of; empty uses "ottoflow"
+	// RunAsUser / RunAsGroup: runner pod UID and GID; 0 omits the field so the platform (for example
+	// OpenShift's restricted-v2 SCC) or the image's USER assigns it. The controller flags default to 65532.
+	RunAsUser, RunAsGroup int64
 	// TTLSecondsAfterFinished: default for runner Job cleanup; 0 means use 3600. Workflow spec can override per run.
 	TTLSecondsAfterFinished int32
 	// LLMCredentialsSecret is the well-known Secret name resolved in the WorkflowRun's namespace for automatic
@@ -1515,8 +1518,8 @@ func (r *WorkflowRunReconciler) buildWorkflowRunnerJob(ctx context.Context, work
 					// Security context for Kyverno / restricted PSS (runAsNonRoot, drop ALL, no privilege escalation)
 					SecurityContext: &corev1.PodSecurityContext{
 						RunAsNonRoot: ptr.To(true),
-						RunAsUser:    ptr.To(int64(65532)),
-						RunAsGroup:   ptr.To(int64(65532)),
+						RunAsUser:    optionalID(r.RunnerConfig.RunAsUser),
+						RunAsGroup:   optionalID(r.RunnerConfig.RunAsGroup),
 						SeccompProfile: &corev1.SeccompProfile{
 							Type: corev1.SeccompProfileTypeRuntimeDefault,
 						},
@@ -1537,7 +1540,7 @@ func (r *WorkflowRunReconciler) buildWorkflowRunnerJob(ctx context.Context, work
 									Drop: []corev1.Capability{"ALL"},
 								},
 								RunAsNonRoot: ptr.To(true),
-								RunAsUser:    ptr.To(int64(65532)),
+								RunAsUser:    optionalID(r.RunnerConfig.RunAsUser),
 								SeccompProfile: &corev1.SeccompProfile{
 									Type: corev1.SeccompProfileTypeRuntimeDefault,
 								},
@@ -1559,6 +1562,14 @@ func (r *WorkflowRunReconciler) buildWorkflowRunnerJob(ctx context.Context, work
 		return nil, err
 	}
 	return job, nil
+}
+
+// optionalID returns nil for 0, so the pod spec leaves the UID or GID to the platform.
+func optionalID(id int64) *int64 {
+	if id == 0 {
+		return nil
+	}
+	return ptr.To(id)
 }
 
 // applyRunPolicy applies retention and maxAllowed from workflow.Spec.Run to completed WorkflowRuns.
