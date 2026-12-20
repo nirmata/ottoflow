@@ -19,6 +19,7 @@ import (
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/kubernetes"
@@ -86,6 +87,7 @@ func main() {
 	var workflowRunnerImagePullPolicy string
 	var workflowRunnerPodLabelsPartOf string
 	var workflowRunnerTTLSecondsAfterFinished int
+	var workflowRunnerRunAsUser, workflowRunnerRunAsGroup int64
 	var workflowRunnerLLMCredentialsSecret string
 	var secretRefAllowedNamespacesFlag string
 	var eventTriggerAllowedNamespacesFlag string
@@ -156,6 +158,11 @@ func main() {
 	flag.IntVar(&workflowRunnerTTLSecondsAfterFinished,
 		"workflow-runner-ttl-seconds-after-finished", 0,
 		"Seconds after runner Job completion before deletion (0 = 3600).")
+	flag.Int64Var(&workflowRunnerRunAsUser, "workflow-runner-run-as-user", 65532,
+		"runAsUser for runner Job pods; 0 omits it so the platform (e.g. OpenShift "+
+			"restricted-v2) or the image assigns the UID.")
+	flag.Int64Var(&workflowRunnerRunAsGroup, "workflow-runner-run-as-group", 65532,
+		"runAsGroup for runner Job pods; 0 omits it so the platform or the image assigns the GID.")
 	llmCredSecret := os.Getenv("WORKFLOW_RUNNER_LLM_CREDENTIALS_SECRET")
 	flag.StringVar(&workflowRunnerLLMCredentialsSecret, "workflow-runner-llm-credentials-secret",
 		llmCredSecret,
@@ -224,6 +231,11 @@ func main() {
 		}
 	})
 
+	if workflowRunnerRunAsUser < 0 || workflowRunnerRunAsGroup < 0 {
+		setupLog.Error(errors.New("negative runner UID or GID"),
+			"--workflow-runner-run-as-user and --workflow-runner-run-as-group must be 0 (omit) or a positive ID")
+		os.Exit(1)
+	}
 	if workflowRunnerClusterRole == "" {
 		setupLog.Error(errors.New("workflow-runner-cluster-role not set"),
 			"--workflow-runner-cluster-role (or WORKFLOW_RUNNER_CLUSTER_ROLE) is required: it must name a "+
@@ -260,6 +272,17 @@ func main() {
 	if err != nil {
 		setupLog.Error(err, "failed to create kubernetes clientset")
 		os.Exit(1)
+	}
+	if agentSandboxEnabled {
+		extClient, err := apiextensionsclient.NewForConfig(config)
+		if err != nil {
+			setupLog.Error(err, "failed to create apiextensions clientset")
+			os.Exit(1)
+		}
+		if err := checkAgentCRDHasExecutionMode(ctx, extClient); err != nil {
+			setupLog.Error(err, "agent sandbox mode needs the current Agent CRD")
+			os.Exit(1)
+		}
 	}
 	if err := certmanager.PatchValidatingWebhookConfigCA(ctx, clientset, webhookConfigName, caBundle); err != nil {
 		setupLog.Info("could not patch ValidatingWebhookConfiguration (VWC may not exist yet)",
@@ -454,6 +477,8 @@ func main() {
 		ImagePullPolicy:            workflowRunnerImagePullPolicy,
 		PodLabelsPartOf:            workflowRunnerPodLabelsPartOf,
 		TTLSecondsAfterFinished:    int32(workflowRunnerTTLSecondsAfterFinished),
+		RunAsUser:                  workflowRunnerRunAsUser,
+		RunAsGroup:                 workflowRunnerRunAsGroup,
 		LLMCredentialsSecret:       workflowRunnerLLMCredentialsSecret,
 		SecretRefAllowedNamespaces: secretRefAllowedNamespaces,
 	}
