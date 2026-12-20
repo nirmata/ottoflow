@@ -146,7 +146,7 @@ func TestAgentValidatorConfigWarnings(t *testing.T) {
 
 // Unknown config keys must never block admission: spec.config is free-form and an
 // alternative AgentExecutor may read keys this build does not know about.
-func TestAgentValidatorNeverRejects(t *testing.T) {
+func TestAgentValidatorConfigNeverRejects(t *testing.T) {
 	v := &AgentValidator{}
 	agent := agentWithConfig(map[string]string{"totallyUnknown": "v", "skipVerifySSL": "maybe"})
 
