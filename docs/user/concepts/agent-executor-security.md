@@ -15,7 +15,9 @@ Every request to the agent executor (except health checks) must include a **Bear
 1. **Validates the token** using the Kubernetes **TokenReview** API. This proves the token is valid and returns the identity (e.g. `system:serviceaccount:namespace:name`).
 2. **Checks authorization** using **SubjectAccessReview**: “Can this identity `invoke` `callers.gate.ottoflow.nirmata.io/agent-executor-caller` in namespace N?” (N is configurable, typically the release namespace.) With RBAC alone, only identities that have been granted this permission through a ClusterRole or Role bound with a ClusterRoleBinding or a RoleBinding (the check is namespaced, so either passes) are allowed. The SubjectAccessReview asks the API server's whole authorizer chain, not only RBAC: on a cluster with an authorization webhook ahead of RBAC, a webhook that allows `invoke` on `callers.gate.ottoflow.nirmata.io` lets the caller in with no Role or binding, and one that denies it refuses the caller even when a binding exists.
 
-So: **authentication** is “who are you?” (TokenReview), and **authorization** is “are you allowed to call the agent executor?” (SAR).
+3. **Checks the caller may use the Agent**: for `POST /api/exec/{namespace}/{agentName}`, a second SubjectAccessReview asks “Can this identity `use` `agents.ottoflow.nirmata.io` `{agentName}` in `{namespace}`?” using the user and groups from the TokenReview. A denial returns `403`. The controller binds each runner ServiceAccount it manages to the `<fullname>-agent-user` ClusterRole with a RoleBinding in the run's namespace; an Agent in another namespace needs a grant there (see [Use an Agent in another namespace](../rbac-secret-access.md#use-an-agent-in-another-namespace)).
+
+So: **authentication** is “who are you?” (TokenReview), and **authorization** is “are you allowed to call the agent executor, and to use this Agent?” (SAR).
 
 ## How It’s Set Up
 
@@ -27,7 +29,7 @@ So: **authentication** is “who are you?” (TokenReview), and **authorization*
    - For each **runner** ServiceAccount (in every namespace where WorkflowRuns run), the OttoFlow controller automatically creates a ClusterRoleBinding to the same role. So, with RBAC, any namespace that can run workflows can also call the agent executor.
 
 3. **Executor behavior**  
-   For each request, the executor runs a SubjectAccessReview against the configured namespace. If the SubjectAccessReview allows it, the request proceeds.
+   For each request, the executor runs a SubjectAccessReview against the configured namespace, then one for `use` on the Agent in the Agent's namespace. If both allow it, the request proceeds.
 
 ## Configuration
 
