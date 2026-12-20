@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -238,13 +237,14 @@ func (d *SandboxDispatcher) dispatch(
 // middleware checks is one grant in the release namespace, so it doesn't bound which namespace's
 // Agents a caller names.
 func (d *SandboxDispatcher) authorize(ctx context.Context, agentCRD *ottoflowv1alpha1.Agent) error {
-	user := auth.ServiceAccountFromContext(ctx)
-	if user == "" {
+	caller, ok := auth.CallerFromContext(ctx)
+	user := caller.User
+	if !ok || user == "" {
 		return fail(stageAuthorize, http.StatusUnauthorized, errors.New("no authenticated caller"))
 	}
 	sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
 		User:   user,
-		Groups: serviceAccountGroups(user),
+		Groups: caller.Groups,
 		ResourceAttributes: &authorizationv1.ResourceAttributes{
 			Namespace: agentCRD.Namespace,
 			Verb:      "use",
@@ -265,17 +265,6 @@ func (d *SandboxDispatcher) authorize(ctx context.Context, agentCRD *ottoflowv1a
 	return nil
 }
 
-// serviceAccountGroups returns the groups Kubernetes puts every ServiceAccount in, so the review
-// matches bindings to those groups as TokenReview's answer would.
-func serviceAccountGroups(user string) []string {
-	groups := []string{"system:serviceaccounts", "system:authenticated"}
-	if rest, ok := strings.CutPrefix(user, "system:serviceaccount:"); ok {
-		if ns, _, ok := strings.Cut(rest, ":"); ok {
-			groups = append(groups, "system:serviceaccounts:"+ns)
-		}
-	}
-	return groups
-}
 
 func (d *SandboxDispatcher) cleanup(namespace string, h *sandbox.Handle) {
 	ctx, cancel := context.WithTimeout(context.Background(), sandboxCleanupTimeout)

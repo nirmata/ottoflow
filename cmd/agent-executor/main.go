@@ -139,7 +139,7 @@ func main() {
 	mux := http.NewServeMux()
 
 	// Register lightweight exec endpoint for internal Agent CRD calls.
-	execHandler := executor.NewExecHandler(agentExecutor)
+	execHandler := executor.NewExecHandler(agentExecutor, clientset.AuthorizationV1().SubjectAccessReviews())
 	if sb.enabled() {
 		dispatcher, err := sb.dispatcher(k8sClient, clientset)
 		if err != nil {

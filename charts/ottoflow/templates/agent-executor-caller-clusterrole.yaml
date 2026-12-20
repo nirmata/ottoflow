@@ -18,4 +18,18 @@ rules:
     resources: ["configmaps"]
     resourceNames: ["agent-executor-caller"]
     verbs: ["get"]
+---
+# "use" on Agents: the agent executor checks that the caller may use Agents in the Agent's namespace.
+# Not aggregated: the controller binds it to each runner ServiceAccount with a RoleBinding in the run's namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "ottoflow.fullname" . }}-agent-user
+  labels:
+    {{- include "ottoflow.labels.n4" . }}
+    app.kubernetes.io/component: runner-rbac
+rules:
+  - apiGroups: ["ottoflow.nirmata.io"]
+    resources: ["agents"]
+    verbs: ["use"]
 {{- end }}

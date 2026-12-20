@@ -33,7 +33,7 @@ import (
 	"github.com/nirmata/ottoflow/internal/auth"
 )
 
-const testCaller = "system:serviceaccount:team-a:runner"
+const sandboxTestCaller = "system:serviceaccount:team-a:runner"
 
 // fakeBackend records calls. Run blocks on block (if set) until the request context ends.
 type fakeBackend struct {
@@ -165,7 +165,7 @@ func newSandboxFixture(t *testing.T, cfg *SandboxNamespaces, maxConcurrent int, 
 	f.dispatcher = NewSandboxDispatcher(k8sClient, f.sar, f.backend, f.versioner, cfg, maxConcurrent)
 	f.dispatcher.llmAPIKey = func(string) (string, error) { return "sk-real-llm-key", nil }
 	f.dispatcher.CheckVersion(context.Background())
-	f.handler = NewExecHandler(NewOttoFlowAgentExecutorWithAgentExecutor(k8sClient, f.service)).WithSandbox(f.dispatcher)
+	f.handler = NewExecHandler(NewOttoFlowAgentExecutorWithAgentExecutor(k8sClient, f.service), f.sar).WithSandbox(f.dispatcher)
 	return f
 }
 
@@ -175,7 +175,8 @@ func defaultNamespaces() *SandboxNamespaces {
 
 func (f *sandboxFixture) call(ctx context.Context, ns string, header http.Header) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodPost, "/"+ns+"/helper", strings.NewReader(`{"prompt":"hi"}`))
-	r = r.WithContext(auth.WithServiceAccount(ctx, testCaller))
+	r = r.WithContext(auth.WithCaller(ctx, auth.Caller{User: sandboxTestCaller, Groups: []string{
+		"system:serviceaccounts", "system:serviceaccounts:team-a", "system:authenticated"}}))
 	for k, v := range header {
 		r.Header.Set(k, v[0])
 	}
@@ -297,7 +298,7 @@ func TestSandboxDispatchRefusesCallerNotAllowedInAgentNamespace(t *testing.T) {
 		HeaderWorkflowRunNamespace: {"team-b"}, HeaderWorkflowRunName: {"run-1"}, HeaderStep: {"ask"},
 	})
 
-	if w.Code != http.StatusForbidden || !strings.Contains(execError(t, w), "authorize") {
+	if w.Code != http.StatusForbidden || !strings.Contains(execError(t, w), "may not use agents") {
 		t.Errorf("response = %d %s", w.Code, w.Body)
 	}
 	if len(f.backend.prepares) != 0 || f.service.calls != 0 {
@@ -305,7 +306,7 @@ func TestSandboxDispatchRefusesCallerNotAllowedInAgentNamespace(t *testing.T) {
 	}
 	ra := f.sar.reviews[0].Spec.ResourceAttributes
 	spec := f.sar.reviews[0].Spec
-	if spec.User != testCaller || !slices.Contains(spec.Groups, "system:serviceaccounts:team-a") ||
+	if spec.User != sandboxTestCaller || !slices.Contains(spec.Groups, "system:serviceaccounts:team-a") ||
 		ra.Namespace != "team-a" || ra.Verb != "use" || ra.Group != "ottoflow.nirmata.io" ||
 		ra.Resource != "agents" || ra.Name != "helper" {
 		t.Errorf("SAR spec = %+v, attributes = %+v", spec, ra)
@@ -689,9 +690,10 @@ func TestSandboxReaper(t *testing.T) {
 func TestExecHandlerRefusesSandboxAgentWhileSandboxModeIsOff(t *testing.T) {
 	k8sClient := fake.NewClientBuilder().WithScheme(buildExecTestScheme()).WithObjects(sandboxAgent("team-a")).Build()
 	service := &countingExecutor{}
-	h := NewExecHandler(NewOttoFlowAgentExecutorWithAgentExecutor(k8sClient, service))
+	h := NewExecHandler(NewOttoFlowAgentExecutorWithAgentExecutor(k8sClient, service), &fakeSAR{allowed: true})
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/team-a/helper", strings.NewReader(`{"prompt":"hi"}`)))
+	r := httptest.NewRequest(http.MethodPost, "/team-a/helper", strings.NewReader(`{"prompt":"hi"}`))
+	h.ServeHTTP(w, r.WithContext(auth.WithCaller(r.Context(), auth.Caller{User: sandboxTestCaller})))
 	if w.Code != http.StatusServiceUnavailable || service.calls != 0 {
 		t.Errorf("response = %d %s, service calls = %d", w.Code, w.Body, service.calls)
 	}
