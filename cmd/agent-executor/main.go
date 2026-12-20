@@ -118,7 +118,7 @@ func main() {
 	if err != nil {
 		klog.Fatalf("Failed to create Kubernetes client: %v", err)
 	}
-	// Every Secret the agent-executor reads must be in the caller's namespace or an allowlisted one.
+	// A Secret Get through k8sClient must be in the caller's namespace or an allowlisted one.
 	k8sClient = agent.NewSecretRefPolicyClient(k8sClient, namespaceSet(*secretRefAllowedNamespaces))
 
 	// Create Kubernetes clientset for TokenReview and SubjectAccessReview APIs

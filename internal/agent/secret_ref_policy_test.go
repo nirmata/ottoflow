@@ -22,6 +22,7 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -112,6 +113,11 @@ func TestSecretRefPolicyRefusesSecretOutsideCallerNamespace(t *testing.T) {
 		"env secretKeyRef": policyTestServer("team-b", ottoflowv1alpha1.MCPServerSpec{
 			Transport: ottoflowv1alpha1.TransportConfig{Type: "stdio", Command: []string{"mcp-server"}},
 			Env:       []corev1.EnvVar{secretEnv("TOKEN", "creds", "token", nil)},
+		}),
+		// A refused optional ref is an error, not an unset variable.
+		"optional env secretKeyRef": policyTestServer("team-b", ottoflowv1alpha1.MCPServerSpec{
+			Transport: ottoflowv1alpha1.TransportConfig{Type: "stdio", Command: []string{"mcp-server"}},
+			Env:       []corev1.EnvVar{secretEnv("TOKEN", "creds", "token", ptr.To(true))},
 		}),
 	} {
 		t.Run(name, func(t *testing.T) {

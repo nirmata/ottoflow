@@ -149,7 +149,7 @@ func (v *MCPServerValidator) secretRefWarnings(m *ottoflowv1alpha1.MCPServer) ad
 			continue
 		}
 		warnings = append(warnings, fmt.Sprintf("%s.namespace %q is not this MCPServer's namespace and is not in "+
-			"--secret-ref-allowed-namespaces: OttoFlow reads this Secret only for a WorkflowRun in namespace %q",
+			"--secret-ref-allowed-namespaces: an agentRef step can use this Secret only from a WorkflowRun in namespace %q",
 			r.field, r.namespace, r.namespace))
 	}
 	return warnings
