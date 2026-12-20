@@ -19,7 +19,8 @@ own `--secret-ref-allowed-namespaces`. The controller already applied this rule 
       - --secret-ref-allowed-namespaces=shared-mcp-credentials
   ```
 
-  An agent-executor you deploy yourself for Agents that set `spec.serviceName` needs the same list.
+  An agent-executor you deploy yourself for Agents that set `spec.serviceName` or `spec.serviceNamespace`
+  needs the same list.
 
 - **You don't:** nothing changes. The controller already refused a run whose MCPServer Secret is
   outside the run's namespace.
