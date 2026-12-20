@@ -300,6 +300,37 @@ The copy never takes a `kubernetes.io/tls` Secret out of the namespaces set by `
 `--agent-executor-namespace` (both the install namespace by default); a run that asks for one fails,
 and the Secret must be created in the run's namespace.
 
+### Use an Agent in another namespace
+
+Before it runs an `agentRef` step, the agent-executor checks that the runner may `use`
+`agents.ottoflow.nirmata.io` in the Agent's namespace. The controller grants this only in the
+run's own namespace: it binds each runner ServiceAccount it manages to the `ottoflow-agent-user`
+ClusterRole with a RoleBinding there. When `agentRef.namespace` names another namespace, grant
+`use` on Agents in that namespace to the runner ServiceAccount, or the step fails with `403`:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: team-a-my-workflow-runner-agent-user
+  namespace: shared-agents        # the Agent's namespace
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ottoflow-agent-user
+subjects:
+  - kind: ServiceAccount
+    name: my-workflow-runner      # the run's runner ServiceAccount
+    namespace: team-a             # the run's namespace
+```
+
+The check names the Agent, so a Role with `resourceNames` can limit the grant to specific Agents.
+This grant is separate from `--secret-ref-allowed-namespaces`, which only sets where the Agent's MCP
+tool credential Secrets may live. For a run with an explicit `spec.execution.job.serviceAccountName`,
+the controller binds nothing, so grant that account `use` on Agents in every namespace whose Agents it
+runs, including the run's own. With `rbac.create=false` the chart renders no `ottoflow-agent-user`
+role; create an equivalent ClusterRole and pass it with `--runner-agent-user-cluster-role`.
+
 ## The Helm shortcut
 
 If you install with the chart, you don't have to hand-write the manifest above. Each component
