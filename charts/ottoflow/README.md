@@ -121,6 +121,7 @@ Controller configuration is passed via **command-line flags** (args). The chart 
 | `workflowRunner.image.tag` | Runner image tag | `""` (defaults to `v<appVersion>`) |
 | `workflowRunner.image.fullOverride` | Override the full runner image name | `""` |
 | `workflowRunner.podLabelsPartOf` | Override the `app.kubernetes.io/part-of` label on runner pods (e.g. for a policy exemption) | `""` (controller default) |
+| `workflowRunner.runAsUser` / `workflowRunner.runAsGroup` | UID and GID for runner Job pods; `0` omits the field so the platform assigns it (set both to `0` on OpenShift `restricted-v2`) | `65532` |
 | `workflowRunner.ttlSecondsAfterFinished` | Seconds after a runner Job completes before it is deleted. Lower it for high-frequency cron to avoid pod buildup | `0` (controller default, 3600) |
 | `workflowRunner.llmCredentialsSecret` | Name of a Secret looked up in each WorkflowRun's namespace; only allowlisted `NIRMATA_*` keys are injected. See [Multi-Tenant LLM Credentials](../../docs/dev/DESIGN.md#multi-tenant-llm-credentials). A run can override it with `spec.execution.llmCredentialsSecret` | `""` (no injection) |
 
