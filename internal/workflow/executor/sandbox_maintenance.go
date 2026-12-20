@@ -23,42 +23,72 @@ import (
 
 // The OpenShell releases this build supports: at least the minimum, below the next minor.
 const (
-	sandboxMinVersion      = "v0.1.10"
-	sandboxVersionBelow    = "v0.2.0"
-	sandboxMaintenanceTick = 5 * time.Minute
+	sandboxMinVersion   = "v0.1.10"
+	sandboxVersionBelow = "v0.2.0"
 )
 
-// Start checks the backend version and reaps orphans now, then every 5 minutes until ctx ends.
+// maintenanceTiming sets how often maintenance runs and how long one pass may take.
+type maintenanceTiming struct {
+	tick    time.Duration // between passes while sandbox mode is on
+	recheck time.Duration // between passes while sandbox mode is off
+	timeout time.Duration // bounds one pass, so a hung backend can't stall the loop
+}
+
+var defaultMaintenanceTiming = maintenanceTiming{
+	tick:    5 * time.Minute,
+	recheck: 15 * time.Second,
+	timeout: 30 * time.Second,
+}
+
+// Start runs maintenance in the background until ctx ends: a pass now, then every 5 minutes
+// while sandbox mode is on, or every 15 seconds while it is off.
 func (d *SandboxDispatcher) Start(ctx context.Context) {
-	d.maintain(ctx)
 	go func() {
-		t := time.NewTicker(sandboxMaintenanceTick)
-		defer t.Stop()
 		for {
+			wait := d.timing.tick
+			if !d.maintain(ctx) {
+				wait = d.timing.recheck
+			}
+			t := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
+				t.Stop()
 				return
 			case <-t.C:
-				d.maintain(ctx)
 			}
 		}
 	}()
 }
 
-func (d *SandboxDispatcher) maintain(ctx context.Context) {
-	d.CheckVersion(ctx)
+// maintain checks the backend version and, while sandbox mode is on, reaps orphans. It reports
+// whether sandbox mode is on.
+func (d *SandboxDispatcher) maintain(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, d.timing.timeout)
+	defer cancel()
+	if !d.CheckVersion(ctx) {
+		return false
+	}
 	d.Reap(ctx)
+	return true
 }
 
 // CheckVersion turns sandbox mode on while the backend's version is in the supported range,
-// and off otherwise.
-func (d *SandboxDispatcher) CheckVersion(ctx context.Context) {
+// and off when it is outside it. A failed read leaves the mode as it was, so a backend restart
+// doesn't turn sandbox mode off. It reports whether sandbox mode is on.
+func (d *SandboxDispatcher) CheckVersion(ctx context.Context) bool {
 	v, err := d.versioner.Version(ctx)
+	if err != nil {
+		on := d.enabled.Load()
+		klog.ErrorS(err, "Could not read the sandbox backend version; sandbox mode is unchanged", "on", on)
+		if !on {
+			d.mu.Lock()
+			d.disabledReason = fmt.Sprintf("reading the sandbox backend version: %v", err)
+			d.mu.Unlock()
+		}
+		return on
+	}
 	reason := ""
-	switch {
-	case err != nil:
-		reason = fmt.Sprintf("reading the sandbox backend version: %v", err)
-	case !supportedSandboxVersion(v):
+	if !supportedSandboxVersion(v) {
 		reason = fmt.Sprintf("sandbox backend version %q is outside the supported range [%s, %s)",
 			v, sandboxMinVersion, sandboxVersionBelow)
 	}
@@ -72,6 +102,7 @@ func (d *SandboxDispatcher) CheckVersion(ctx context.Context) {
 	case !was:
 		klog.InfoS("Sandbox mode is on", "backendVersion", v)
 	}
+	return reason == ""
 }
 
 func supportedSandboxVersion(v string) bool {

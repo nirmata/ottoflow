@@ -74,6 +74,7 @@ type SandboxDispatcher struct {
 	limiter    *namespaceLimiter
 	llmAPIKey  func(provider string) (string, error)
 	now        func() time.Time
+	timing     maintenanceTiming
 
 	// enabled is false until a version check finds a supported backend version.
 	enabled atomic.Bool
@@ -101,6 +102,7 @@ func NewSandboxDispatcher(
 		limiter:        newNamespaceLimiter(maxConcurrentPerNamespace),
 		llmAPIKey:      agent.ResolveLLMAPIKey,
 		now:            time.Now,
+		timing:         defaultMaintenanceTiming,
 		disabledReason: "the sandbox backend version has not been checked yet",
 	}
 	return d

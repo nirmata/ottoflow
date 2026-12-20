@@ -575,6 +575,97 @@ func TestSandboxDispatcherStartsOff(t *testing.T) {
 	}
 }
 
+func TestSandboxVersionReadErrorKeepsSandboxModeOn(t *testing.T) {
+	f := newSandboxFixture(t, defaultNamespaces(), 10, sandboxAgent("team-a"))
+
+	f.versioner.version, f.versioner.err = "", errors.New("unavailable")
+	if !f.dispatcher.CheckVersion(context.Background()) {
+		t.Error("CheckVersion reports sandbox mode off after a failed read while on")
+	}
+	if w := f.call(context.Background(), "team-a", nil); w.Code != http.StatusOK {
+		t.Errorf("after a failed version read: response = %d %s", w.Code, w.Body)
+	}
+}
+
+// scriptedVersioner returns errs in order, then version; block makes it wait for ctx to end.
+type scriptedVersioner struct {
+	mu      sync.Mutex
+	errs    []error
+	version string
+	block   bool
+	calls   int
+}
+
+func (v *scriptedVersioner) Version(ctx context.Context) (string, error) {
+	v.mu.Lock()
+	v.calls++
+	block := v.block
+	var err error
+	if len(v.errs) > 0 {
+		err, v.errs = v.errs[0], v.errs[1:]
+	}
+	v.mu.Unlock()
+	if block {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	return v.version, err
+}
+
+func (v *scriptedVersioner) callCount() int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.calls
+}
+
+var shortMaintenanceTiming = maintenanceTiming{
+	tick: time.Hour, recheck: 10 * time.Millisecond, timeout: 50 * time.Millisecond,
+}
+
+func TestSandboxStartRechecksSoonWhileBackendUnreachable(t *testing.T) {
+	v := &scriptedVersioner{errs: []error{errors.New("unavailable")}, version: "0.1.10"}
+	d := NewSandboxDispatcher(nil, &fakeSAR{}, &fakeBackend{}, v, &SandboxNamespaces{}, 1)
+	d.timing = shortMaintenanceTiming
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	d.Start(ctx)
+	deadline := time.Now().Add(5 * time.Second)
+	for !d.enabled.Load() {
+		if time.Now().After(deadline) {
+			t.Fatalf("sandbox mode still off after %d version reads", v.callCount())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestSandboxStartDoesNotBlockOnHungBackend(t *testing.T) {
+	v := &scriptedVersioner{block: true}
+	d := NewSandboxDispatcher(nil, &fakeSAR{}, &fakeBackend{}, v, &SandboxNamespaces{}, 1)
+	d.timing = shortMaintenanceTiming
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	started := make(chan struct{})
+	go func() {
+		d.Start(ctx)
+		close(started)
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("Start blocked on a hung backend")
+	}
+	// Each pass times out, so the loop keeps rechecking instead of hanging on the first read.
+	deadline := time.Now().Add(5 * time.Second)
+	for v.callCount() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatal("maintenance pass did not time out on a hung backend")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestSandboxReaper(t *testing.T) {
 	cfg := &SandboxNamespaces{SameNameWorkspaces: true, Workspaces: map[string]string{"team-a": "ws-a"}}
 	other := sandboxAgent("team-c")
