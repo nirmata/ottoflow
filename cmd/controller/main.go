@@ -19,6 +19,7 @@ import (
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/kubernetes"
@@ -260,6 +261,17 @@ func main() {
 	if err != nil {
 		setupLog.Error(err, "failed to create kubernetes clientset")
 		os.Exit(1)
+	}
+	if agentSandboxEnabled {
+		extClient, err := apiextensionsclient.NewForConfig(config)
+		if err != nil {
+			setupLog.Error(err, "failed to create apiextensions clientset")
+			os.Exit(1)
+		}
+		if err := checkAgentCRDHasExecutionMode(ctx, extClient); err != nil {
+			setupLog.Error(err, "agent sandbox mode needs the current Agent CRD")
+			os.Exit(1)
+		}
 	}
 	if err := certmanager.PatchValidatingWebhookConfigCA(ctx, clientset, webhookConfigName, caBundle); err != nil {
 		setupLog.Info("could not patch ValidatingWebhookConfiguration (VWC may not exist yet)",
