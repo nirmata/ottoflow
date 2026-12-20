@@ -41,7 +41,8 @@ spec:
   executionMode: sandbox
 `, ns))
 		Expect(err).To(HaveOccurred(), "the webhook admitted an Agent with executionMode sandbox")
-		Expect(err.Error()).To(ContainSubstring("sandbox"))
+		// The error text embeds the manifest, so match the validator's own message.
+		Expect(err.Error()).To(ContainSubstring(`is not supported yet; use "service" or remove the field`))
 
 		By("running a workflow with a service Agent and an unset Agent")
 		// The Agents have no LLM credentials on purpose: an HTTP-level error from the
@@ -97,7 +98,9 @@ spec:
 
 		expectRunSucceeds(ns, "execution-mode-run", 4*time.Minute)
 		for _, step := range []string{"askService", "askUnset"} {
-			Expect(stepMessage(ns, "execution-mode-run", step)).To(ContainSubstring("exec endpoint returned"),
+			// A router refusal also comes back as "exec endpoint returned", so rule it out.
+			Expect(stepMessage(ns, "execution-mode-run", step)).To(SatisfyAll(
+				ContainSubstring("exec endpoint returned"), Not(ContainSubstring("agent config rejected"))),
 				"step %s did not reach the agent-executor in service mode.%s", step,
 				runDiagnostics(ns, "execution-mode-run"))
 		}
