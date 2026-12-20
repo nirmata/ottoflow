@@ -11,8 +11,11 @@ package e2e
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -98,8 +101,13 @@ func setUpSandboxMode(baseValues string) string {
 	Expect(err).NotTo(HaveOccurred())
 	base, err := os.ReadFile(filepath.Join(projectDir, baseValues))
 	Expect(err).NotTo(HaveOccurred())
-	overlay := fmt.Sprintf(`
-agentExecutor:
+	// The real-provider case runs only with a key; the agent-executor reads it from this Secret.
+	llmCredentials := ""
+	if key := os.Getenv(e2eOpenAIKeyEnv); key != "" {
+		mustCreateSecret(namespace, e2eLLMCredentialsSecret, map[string]string{"OPENAI_API_KEY": key})
+		llmCredentials = "\n  llmCredentialsSecret: " + e2eLLMCredentialsSecret
+	}
+	overlay := "\nagentExecutor:" + llmCredentials + fmt.Sprintf(`
   args:
     - --enable-mock-llm
   sandbox:
@@ -117,7 +125,7 @@ rbac:
   secretAccess:
     agentExecutor:
       - namespace: %[5]s
-        secretNames: [mcp-token]
+        secretNames: [mcp-token, mcp-apikey, mcp-basic]
 `, openshellEndpoint, openshellClientSecret, repo, digest, sandboxTenant, openshellWorkspace())
 	dir, err := os.MkdirTemp("", "ottoflow-e2e-sandbox-")
 	Expect(err).NotTo(HaveOccurred())
@@ -264,21 +272,12 @@ type sandboxExecResult struct {
 	OutputTokens int64  `json:"outputTokens"`
 }
 
-var _ = Describe("Agent sandbox mode", Label("sandbox"), func() {
-	BeforeEach(func() {
-		if !sandboxE2E() {
-			Skip("needs the OpenShell harness; run make test-e2e-sandbox")
-		}
-	})
-
-	It("runs an agentRef step as in service mode, with only placeholders inside and nothing left after", func() {
-		ns := sandboxTenant
-		ensureNamespace(ns)
-
-		By("granting the MCP caller, the exec caller, and the runner what they need")
-		// Runners and the exec caller need `use` on the sandbox Agent; ServiceAccounts in the
-		// namespace get it through their group.
-		mustApplyYAML(fmt.Sprintf(`
+// grantSandboxCallers creates the mcp-caller and exec-caller ServiceAccounts in ns with their
+// grants, and lets every ServiceAccount in ns `use` its Agents, as runners and the exec caller
+// must for a sandbox Agent.
+func grantSandboxCallers(ns string) {
+	GinkgoHelper()
+	mustApplyYAML(fmt.Sprintf(`
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -325,6 +324,200 @@ metadata:
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: agent-user}
 subjects: [{kind: Group, apiGroup: rbac.authorization.k8s.io, name: "system:serviceaccounts:%[1]s"}]
 `, ns, namespace))
+}
+
+// ensureSandboxTenant creates the tenant namespace with the grants sandbox specs need. A spec's
+// cleanup deletes the namespace, and with it the agent-executor's Secret-access Role that the
+// install put there, so this applies that Role and its binding again from the install manifest.
+func ensureSandboxTenant() {
+	GinkgoHelper()
+	ensureNamespace(sandboxTenant)
+	grantSandboxCallers(sandboxTenant)
+	projectDir, err := utils.GetProjectDir()
+	Expect(err).NotTo(HaveOccurred())
+	manifest, err := os.ReadFile(filepath.Join(projectDir, manifestPath))
+	Expect(err).NotTo(HaveOccurred())
+	var docs []string
+	for _, doc := range strings.Split(string(manifest), "\n---\n") {
+		if strings.Contains(doc, "namespace: "+sandboxTenant+"\n") &&
+			strings.Contains(doc, "name: ottoflow-agent-executor-secret-access\n") {
+			docs = append(docs, doc)
+		}
+	}
+	Expect(docs).To(HaveLen(2), "want the secret-access Role and RoleBinding for %s in %s", sandboxTenant, manifestPath)
+	mustApplyYAML(strings.Join(docs, "\n---\n"))
+}
+
+// sandboxExecCaller returns a function that POSTs prompt to an Agent in ns on the
+// agent-executor's exec endpoint as the exec-caller ServiceAccount.
+func sandboxExecCaller(ns string) func(g Gomega, agentName, prompt string) sandboxExecResult {
+	GinkgoHelper()
+	pool := x509.NewCertPool()
+	Expect(pool.AppendCertsFromPEM(agentExecutorCAPEM())).To(BeTrue())
+	client := &http.Client{Timeout: 3 * time.Minute, Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs:    pool,
+		ServerName: agentExecutorServiceHost,
+		MinVersion: tls.VersionTLS12,
+	}}}
+	aeURL := "https://" + portForward("svc/"+agentExecutorDeploymentDefault, namespace, "8443") + "/api/exec/" + ns + "/"
+	execToken := serviceAccountToken(ns, "exec-caller")
+	return func(g Gomega, agentName, prompt string) sandboxExecResult {
+		body, err := json.Marshal(map[string]string{"prompt": prompt})
+		g.Expect(err).NotTo(HaveOccurred())
+		req, err := http.NewRequest(http.MethodPost, aeURL+agentName, strings.NewReader(string(body)))
+		g.Expect(err).NotTo(HaveOccurred())
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+execToken)
+		resp, err := client.Do(req)
+		g.Expect(err).NotTo(HaveOccurred())
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		g.Expect(resp.StatusCode).To(Equal(http.StatusOK), "body: %s", b)
+		var res sandboxExecResult
+		g.Expect(json.Unmarshal(b, &res)).To(Succeed())
+		return res
+	}
+}
+
+// callInSandbox calls a sandbox Agent and reads its sandbox's environment while the call runs,
+// since the sandbox lives only for the call; a call whose sandbox the reader missed is repeated.
+// check runs on every result.
+func callInSandbox(
+	osc osv1.ClientInterface,
+	call func(g Gomega, agentName, prompt string) sandboxExecResult,
+	agentName, prompt string,
+	check func(g Gomega, res sandboxExecResult),
+) (sandboxExecResult, string) {
+	GinkgoHelper()
+	var res sandboxExecResult
+	var env string
+	Eventually(func(g Gomega) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		envCh := make(chan string, 1)
+		go func() { envCh <- readSandboxEnv(ctx, osc) }()
+		res = call(g, agentName, prompt)
+		cancel()
+		env = <-envCh
+		check(g, res)
+		g.Expect(env).NotTo(BeEmpty(), "read no environment from the call's sandbox")
+	}, 5*time.Minute, time.Second).Should(Succeed())
+	return res, env
+}
+
+// expectOnlyPlaceholders checks that env holds none of secrets and exactly wantCreds
+// credential variables, each a placeholder.
+func expectOnlyPlaceholders(env string, wantCreds int, secrets ...string) {
+	GinkgoHelper()
+	for _, s := range secrets {
+		Expect(env).NotTo(ContainSubstring(s), "a real credential is in the sandbox environment")
+	}
+	creds := 0
+	for _, line := range strings.Split(env, "\n") {
+		if name, value, ok := strings.Cut(line, "="); ok && strings.HasPrefix(name, "OF_CRED_") {
+			creds++
+			Expect(value).To(HavePrefix(sandboxPlaceholder), "credential %s in the sandbox is not a placeholder", name)
+		}
+	}
+	Expect(creds).To(Equal(wantCreds), "want %d credentials in the sandbox:\n%s", wantCreds, env)
+}
+
+// expectNoLeftovers waits until the workspace holds no prefixed sandbox, provider, or profile.
+func expectNoLeftovers(osc osv1.ClientInterface) {
+	GinkgoHelper()
+	Eventually(func(g Gomega) {
+		left, err := leftoverSandboxObjects(context.Background(), osc)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(left).To(BeEmpty())
+	}, time.Minute, 2*time.Second).Should(Succeed())
+}
+
+func randomHex(n int) string {
+	GinkgoHelper()
+	b := make([]byte, n)
+	_, err := rand.Read(b)
+	Expect(err).NotTo(HaveOccurred())
+	return hex.EncodeToString(b)
+}
+
+// deployMCPAuthServer runs test/e2e/mcpauthserver in ns behind a Service named name. With a
+// header, the server refuses requests whose header value is not value; with none, it has no
+// Secret and accepts every request.
+func deployMCPAuthServer(ns, name, image, header, value string) {
+	GinkgoHelper()
+	if header != "" {
+		mustCreateSecret(ns, name+"-expect", map[string]string{"header": header, "value": value})
+	}
+	mustApplyYAML(fmt.Sprintf(`
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: %[2]s
+  namespace: %[1]s
+spec:
+  selector:
+    matchLabels: {app: %[2]s}
+  template:
+    metadata:
+      labels: {app: %[2]s}
+    spec:
+      containers:
+        - name: server
+          image: %[3]s
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: AUTH_HEADER
+              valueFrom: {secretKeyRef: {name: %[2]s-expect, key: header, optional: true}}
+            - name: AUTH_VALUE
+              valueFrom: {secretKeyRef: {name: %[2]s-expect, key: value, optional: true}}
+          ports: [{containerPort: 8080}]
+          readinessProbe:
+            tcpSocket: {port: 8080}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: %[2]s
+  namespace: %[1]s
+spec:
+  selector: {app: %[2]s}
+  ports: [{port: 8080, targetPort: 8080}]
+`, ns, name, image))
+}
+
+// stdioMCPScript is a stdio MCP server in POSIX shell builtins, so it runs in any sandbox image:
+// the supervisor needs /bin/sh to start the executor. It answers initialize with the client's
+// protocol version and lists one tool.
+const stdioMCPScript = `while IFS= read -r line; do
+  case "$line" in *'"id":'*) ;; *) continue ;; esac
+  id=${line#*'"id":'}; id=${id%%[,\}]*}
+  case "$line" in
+    *'"method":"initialize"'*)
+      v=${line#*'"protocolVersion":"'}; v=${v%%'"'*}
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"%s","capabilities":{"tools":{}},"serverInfo":{"name":"sh","version":"0.0.1"}}}\n' "$id" "$v" ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+    *) printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+  esac
+done`
+
+// e2eOpenAIKeyEnv names the variable that holds an OpenAI API key for the real-provider case.
+const e2eOpenAIKeyEnv = "E2E_OPENAI_API_KEY"
+
+// e2eLLMCredentialsSecret holds the key from e2eOpenAIKeyEnv for the agent-executor.
+const e2eLLMCredentialsSecret = "e2e-llm-credentials"
+
+var _ = Describe("Agent sandbox mode", Label("sandbox"), func() {
+	BeforeEach(func() {
+		if !sandboxE2E() {
+			Skip("needs the OpenShell harness; run make test-e2e-sandbox")
+		}
+	})
+
+	It("runs an agentRef step as in service mode, with only placeholders inside and nothing left after", func() {
+		ns := sandboxTenant
+		By("granting the MCP caller, the exec caller, and the runner what they need")
+		ensureSandboxTenant()
 
 		// The MCP server is OttoFlow's own endpoint, which accepts only a ServiceAccount token
 		// with the mcp-caller grant, so listing its tools proves the real token reached it.
@@ -412,68 +605,136 @@ spec:
 			"the sandbox step's output differs from the service step's")
 
 		By("calling both Agents on the exec endpoint to compare token usage, which runs don't record")
-		pool := x509.NewCertPool()
-		Expect(pool.AppendCertsFromPEM(agentExecutorCAPEM())).To(BeTrue())
-		client := &http.Client{Timeout: 3 * time.Minute, Transport: &http.Transport{TLSClientConfig: &tls.Config{
-			RootCAs:    pool,
-			ServerName: agentExecutorServiceHost,
-			MinVersion: tls.VersionTLS12,
-		}}}
-		aeURL := "https://" + portForward("svc/"+agentExecutorDeploymentDefault, namespace, "8443") + "/api/exec/" + ns + "/"
-		execToken := serviceAccountToken(ns, "exec-caller")
-		call := func(g Gomega, agentName string) sandboxExecResult {
-			req, err := http.NewRequest(http.MethodPost, aeURL+agentName,
-				strings.NewReader(`{"prompt":"Report the cluster's health."}`))
-			g.Expect(err).NotTo(HaveOccurred())
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Authorization", "Bearer "+execToken)
-			resp, err := client.Do(req)
-			g.Expect(err).NotTo(HaveOccurred())
-			defer func() { _ = resp.Body.Close() }()
-			b, _ := io.ReadAll(resp.Body)
-			g.Expect(resp.StatusCode).To(Equal(http.StatusOK), "body: %s", b)
-			var res sandboxExecResult
-			g.Expect(json.Unmarshal(b, &res)).To(Succeed())
-			return res
-		}
+		call := sandboxExecCaller(ns)
+		const prompt = "Report the cluster's health."
 		var service sandboxExecResult
-		Eventually(func(g Gomega) { service = call(g, "service-agent") }, time.Minute, 2*time.Second).Should(Succeed())
+		Eventually(func(g Gomega) { service = call(g, "service-agent", prompt) }, time.Minute, 2*time.Second).
+			Should(Succeed())
 		Expect(service.Content).To(HavePrefix("mock response "))
 		Expect(service.InputTokens).To(BeNumerically(">", 0))
 		Expect(service.OutputTokens).To(BeNumerically(">", 0))
 
-		// The sandbox lives only for the call, so read its environment while the call runs; a
-		// call whose sandbox the reader missed is repeated.
 		osc := openshellClient()
-		var sandboxEnv string
-		Eventually(func(g Gomega) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			envCh := make(chan string, 1)
-			go func() { envCh <- readSandboxEnv(ctx, osc) }()
-			res := call(g, "sandbox-agent")
-			cancel()
-			sandboxEnv = <-envCh
+		_, sandboxEnv := callInSandbox(osc, call, "sandbox-agent", prompt, func(g Gomega, res sandboxExecResult) {
 			g.Expect(res).To(Equal(service), "the sandbox call's content or token usage differs")
-			g.Expect(sandboxEnv).NotTo(BeEmpty(), "read no environment from the call's sandbox")
-		}, 5*time.Minute, time.Second).Should(Succeed())
+		})
 
 		By("checking that the sandbox held only placeholders")
-		Expect(sandboxEnv).NotTo(ContainSubstring(mcpToken), "the real MCP token is in the sandbox environment")
-		creds := 0
-		for _, line := range strings.Split(sandboxEnv, "\n") {
-			if name, value, ok := strings.Cut(line, "="); ok && strings.HasPrefix(name, "OF_CRED_") {
-				creds++
-				Expect(value).To(HavePrefix(sandboxPlaceholder), "credential %s in the sandbox is not a placeholder", name)
-			}
-		}
-		Expect(creds).To(Equal(1), "want exactly the MCP credential in the sandbox:\n%s", sandboxEnv)
+		expectOnlyPlaceholders(sandboxEnv, 1, mcpToken)
 
 		By("checking that no sandbox, provider, or profile is left in the workspace")
-		Eventually(func(g Gomega) {
-			left, err := leftoverSandboxObjects(context.Background(), osc)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(left).To(BeEmpty())
-		}, time.Minute, 2*time.Second).Should(Succeed())
+		expectNoLeftovers(osc)
+	})
+
+	It("reaches apiKey, basic, unauthenticated, and stdio MCP servers, with only placeholders inside", func() {
+		ns := sandboxTenant
+		ensureSandboxTenant()
+
+		By("running MCP servers that refuse any request without their credential")
+		ref, err := buildAndLoadLocalImageResult("github.com/nirmata/ottoflow/test/e2e/mcpauthserver")
+		Expect(err).NotTo(HaveOccurred())
+		apiKey := randomHex(16)
+		user, password := "e2e-user", randomHex(16)
+		basic := "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+password))
+		deployMCPAuthServer(ns, "mcp-apikey", ref, "X-Api-Key", apiKey)
+		deployMCPAuthServer(ns, "mcp-basic", ref, "Authorization", basic)
+		deployMCPAuthServer(ns, "mcp-open", ref, "", "")
+		for _, d := range []string{"mcp-apikey", "mcp-basic", "mcp-open"} {
+			Expect(waitForDeploymentRollout(d, ns, 2*time.Minute)).To(Succeed())
+		}
+		mustCreateSecret(ns, "mcp-apikey", map[string]string{"token": apiKey})
+		mustCreateSecret(ns, "mcp-basic", map[string]string{"username": user, "password": password})
+
+		By("creating MCPServers for them, a stdio MCPServer, and a sandbox Agent that uses all four")
+		httpServer := func(name, auth string) string {
+			return fmt.Sprintf(`
+apiVersion: ottoflow.nirmata.io/v1alpha1
+kind: MCPServer
+metadata:
+  name: %[1]s
+  namespace: %[2]s
+spec:
+  transport:
+    type: http
+    address: http://%[1]s.%[2]s.svc.cluster.local:8080/mcp
+%[3]s---`, name, ns, auth)
+		}
+		script, err := json.Marshal(stdioMCPScript)
+		Expect(err).NotTo(HaveOccurred())
+		mustApplyYAML(httpServer("mcp-apikey", "  auth:\n    type: apiKey\n    secretRef: {name: mcp-apikey, key: token}\n") +
+			httpServer("mcp-basic", "  auth:\n    type: basic\n    secretRef: {name: mcp-basic, key: password}\n") +
+			httpServer("mcp-open", "") + fmt.Sprintf(`
+apiVersion: ottoflow.nirmata.io/v1alpha1
+kind: MCPServer
+metadata:
+  name: mcp-stdio
+  namespace: %[1]s
+spec:
+  transport:
+    type: stdio
+    command: ["/bin/sh", "-c", %[2]s]
+---
+apiVersion: ottoflow.nirmata.io/v1alpha1
+kind: Agent
+metadata:
+  name: sandbox-auth-agent
+  namespace: %[1]s
+spec:
+  prompt: "List your tools."
+  modelProvider: mock
+  executionMode: sandbox
+  mcpTools: [mcp-apikey, mcp-basic, mcp-open, mcp-stdio]
+`, ns, script))
+
+		By("calling the Agent, which lists every server's tools before it answers")
+		osc := openshellClient()
+		_, env := callInSandbox(osc, sandboxExecCaller(ns), "sandbox-auth-agent", "List your tools.",
+			func(g Gomega, res sandboxExecResult) { g.Expect(res.Content).To(HavePrefix("mock response ")) })
+
+		By("checking that the real credentials reached the servers")
+		for _, d := range []string{"mcp-apikey", "mcp-basic"} {
+			logs, err := kubectl("logs", "deploy/"+d, "-n", ns)
+			Expect(err).NotTo(HaveOccurred(), logs)
+			Expect(logs).To(ContainSubstring("authorized POST /mcp"), "%s saw no request with its credential", d)
+		}
+		logs, err := kubectl("logs", "deploy/mcp-open", "-n", ns)
+		Expect(err).NotTo(HaveOccurred(), logs)
+		Expect(logs).To(ContainSubstring("served POST /mcp"))
+
+		By("checking that the sandbox held only placeholders for the apiKey and basic credentials")
+		expectOnlyPlaceholders(env, 2, apiKey, password, strings.TrimPrefix(basic, "Basic "))
+
+		expectNoLeftovers(osc)
+	})
+
+	It("runs a sandbox Agent against OpenAI with only a placeholder for the key inside", func() {
+		key := os.Getenv(e2eOpenAIKeyEnv)
+		if key == "" {
+			Skip(e2eOpenAIKeyEnv + " is not set; set it to an OpenAI API key to run this case against the real provider")
+		}
+		ns := sandboxTenant
+		ensureSandboxTenant()
+		mustApplyYAML(fmt.Sprintf(`
+apiVersion: ottoflow.nirmata.io/v1alpha1
+kind: Agent
+metadata:
+  name: sandbox-openai-agent
+  namespace: %s
+spec:
+  prompt: "Answer with one word."
+  modelProvider: openai
+  modelName: gpt-4o-mini
+  executionMode: sandbox
+`, ns))
+
+		osc := openshellClient()
+		_, env := callInSandbox(osc, sandboxExecCaller(ns), "sandbox-openai-agent", "Say hello.",
+			func(g Gomega, res sandboxExecResult) {
+				g.Expect(res.Content).NotTo(BeEmpty())
+				g.Expect(res.InputTokens).To(BeNumerically(">", 0))
+				g.Expect(res.OutputTokens).To(BeNumerically(">", 0))
+			})
+		expectOnlyPlaceholders(env, 1, key)
+		expectNoLeftovers(osc)
 	})
 })
