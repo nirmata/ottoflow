@@ -143,6 +143,48 @@ var _ = Describe("executeAgentViaExecHTTP retry", func() {
 		Expect(attempts.Load()).To(Equal(int32(1)))
 	})
 
+	It("retries a 503: the permission check failed before the agent ran", func() {
+		var attempts atomic.Int32
+		server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if attempts.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.NewEncoder(w).Encode(ExecErrorResponse{Error: "permission check failed"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(ExecResponse{Content: "ok"})
+		}))
+		testExecURLBase = server.URL + "/api/exec"
+
+		content, _, _, err := exec.executeAgentViaExecHTTP(
+			context.Background(), workflowRun, agentCRD, agentRef,
+			"prompt", nil, "agent-executor", "ottoflow-system",
+		)
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(content).To(Equal("ok"))
+		Expect(attempts.Load()).To(Equal(int32(2)))
+	})
+
+	It("returns the 503 after the last attempt", func() {
+		var attempts atomic.Int32
+		server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attempts.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(ExecErrorResponse{Error: "permission check failed"})
+		}))
+		testExecURLBase = server.URL + "/api/exec"
+
+		_, _, _, err := exec.executeAgentViaExecHTTP(
+			context.Background(), workflowRun, agentCRD, agentRef,
+			"prompt", nil, "agent-executor", "ottoflow-system",
+		)
+
+		Expect(err).To(MatchError(ContainSubstring("503: permission check failed")))
+		Expect(attempts.Load()).To(Equal(int32(execHTTPMaxRetries)))
+	})
+
 	It("does not retry when the server closes the connection after receiving the request", func() {
 		var attempts atomic.Int32
 		server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
