@@ -33,7 +33,7 @@ import (
 	"github.com/nirmata/ottoflow/internal/auth"
 )
 
-const testCaller = "system:serviceaccount:team-a:runner"
+const sandboxTestCaller = "system:serviceaccount:team-a:runner"
 
 // fakeBackend records calls. Run blocks on block (if set) until the request context ends.
 type fakeBackend struct {
@@ -165,7 +165,7 @@ func newSandboxFixture(t *testing.T, cfg *SandboxNamespaces, maxConcurrent int, 
 	f.dispatcher = NewSandboxDispatcher(k8sClient, f.sar, f.backend, f.versioner, cfg, maxConcurrent)
 	f.dispatcher.llmAPIKey = func(string) (string, error) { return "sk-real-llm-key", nil }
 	f.dispatcher.CheckVersion(context.Background())
-	f.handler = NewExecHandler(NewOttoFlowAgentExecutorWithAgentExecutor(k8sClient, f.service)).WithSandbox(f.dispatcher)
+	f.handler = NewExecHandler(NewOttoFlowAgentExecutorWithAgentExecutor(k8sClient, f.service), f.sar).WithSandbox(f.dispatcher)
 	return f
 }
 
@@ -175,7 +175,8 @@ func defaultNamespaces() *SandboxNamespaces {
 
 func (f *sandboxFixture) call(ctx context.Context, ns string, header http.Header) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodPost, "/"+ns+"/helper", strings.NewReader(`{"prompt":"hi"}`))
-	r = r.WithContext(auth.WithServiceAccount(ctx, testCaller))
+	r = r.WithContext(auth.WithCaller(ctx, auth.Caller{User: sandboxTestCaller, Groups: []string{
+		"system:serviceaccounts", "system:serviceaccounts:team-a", "system:authenticated"}}))
 	for k, v := range header {
 		r.Header.Set(k, v[0])
 	}
@@ -297,7 +298,7 @@ func TestSandboxDispatchRefusesCallerNotAllowedInAgentNamespace(t *testing.T) {
 		HeaderWorkflowRunNamespace: {"team-b"}, HeaderWorkflowRunName: {"run-1"}, HeaderStep: {"ask"},
 	})
 
-	if w.Code != http.StatusForbidden || !strings.Contains(execError(t, w), "authorize") {
+	if w.Code != http.StatusForbidden || !strings.Contains(execError(t, w), "may not use agents") {
 		t.Errorf("response = %d %s", w.Code, w.Body)
 	}
 	if len(f.backend.prepares) != 0 || f.service.calls != 0 {
@@ -305,7 +306,7 @@ func TestSandboxDispatchRefusesCallerNotAllowedInAgentNamespace(t *testing.T) {
 	}
 	ra := f.sar.reviews[0].Spec.ResourceAttributes
 	spec := f.sar.reviews[0].Spec
-	if spec.User != testCaller || !slices.Contains(spec.Groups, "system:serviceaccounts:team-a") ||
+	if spec.User != sandboxTestCaller || !slices.Contains(spec.Groups, "system:serviceaccounts:team-a") ||
 		ra.Namespace != "team-a" || ra.Verb != "use" || ra.Group != "ottoflow.nirmata.io" ||
 		ra.Resource != "agents" || ra.Name != "helper" {
 		t.Errorf("SAR spec = %+v, attributes = %+v", spec, ra)
@@ -592,6 +593,97 @@ func TestSandboxDispatcherStartsOff(t *testing.T) {
 	}
 }
 
+func TestSandboxVersionReadErrorKeepsSandboxModeOn(t *testing.T) {
+	f := newSandboxFixture(t, defaultNamespaces(), 10, sandboxAgent("team-a"))
+
+	f.versioner.version, f.versioner.err = "", errors.New("unavailable")
+	if !f.dispatcher.CheckVersion(context.Background()) {
+		t.Error("CheckVersion reports sandbox mode off after a failed read while on")
+	}
+	if w := f.call(context.Background(), "team-a", nil); w.Code != http.StatusOK {
+		t.Errorf("after a failed version read: response = %d %s", w.Code, w.Body)
+	}
+}
+
+// scriptedVersioner returns errs in order, then version; block makes it wait for ctx to end.
+type scriptedVersioner struct {
+	mu      sync.Mutex
+	errs    []error
+	version string
+	block   bool
+	calls   int
+}
+
+func (v *scriptedVersioner) Version(ctx context.Context) (string, error) {
+	v.mu.Lock()
+	v.calls++
+	block := v.block
+	var err error
+	if len(v.errs) > 0 {
+		err, v.errs = v.errs[0], v.errs[1:]
+	}
+	v.mu.Unlock()
+	if block {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	return v.version, err
+}
+
+func (v *scriptedVersioner) callCount() int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.calls
+}
+
+var shortMaintenanceTiming = maintenanceTiming{
+	tick: time.Hour, recheck: 10 * time.Millisecond, timeout: 50 * time.Millisecond,
+}
+
+func TestSandboxStartRechecksSoonWhileBackendUnreachable(t *testing.T) {
+	v := &scriptedVersioner{errs: []error{errors.New("unavailable")}, version: "0.1.10"}
+	d := NewSandboxDispatcher(nil, &fakeSAR{}, &fakeBackend{}, v, &SandboxNamespaces{}, 1)
+	d.timing = shortMaintenanceTiming
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	d.Start(ctx)
+	deadline := time.Now().Add(5 * time.Second)
+	for !d.enabled.Load() {
+		if time.Now().After(deadline) {
+			t.Fatalf("sandbox mode still off after %d version reads", v.callCount())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestSandboxStartDoesNotBlockOnHungBackend(t *testing.T) {
+	v := &scriptedVersioner{block: true}
+	d := NewSandboxDispatcher(nil, &fakeSAR{}, &fakeBackend{}, v, &SandboxNamespaces{}, 1)
+	d.timing = shortMaintenanceTiming
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	started := make(chan struct{})
+	go func() {
+		d.Start(ctx)
+		close(started)
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("Start blocked on a hung backend")
+	}
+	// Each pass times out, so the loop keeps rechecking instead of hanging on the first read.
+	deadline := time.Now().Add(5 * time.Second)
+	for v.callCount() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatal("maintenance pass did not time out on a hung backend")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestSandboxReaper(t *testing.T) {
 	cfg := &SandboxNamespaces{SameNameWorkspaces: true, Workspaces: map[string]string{"team-a": "ws-a"}}
 	other := sandboxAgent("team-c")
@@ -615,9 +707,10 @@ func TestSandboxReaper(t *testing.T) {
 func TestExecHandlerRefusesSandboxAgentWhileSandboxModeIsOff(t *testing.T) {
 	k8sClient := fake.NewClientBuilder().WithScheme(buildExecTestScheme()).WithObjects(sandboxAgent("team-a")).Build()
 	service := &countingExecutor{}
-	h := NewExecHandler(NewOttoFlowAgentExecutorWithAgentExecutor(k8sClient, service))
+	h := NewExecHandler(NewOttoFlowAgentExecutorWithAgentExecutor(k8sClient, service), &fakeSAR{allowed: true})
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/team-a/helper", strings.NewReader(`{"prompt":"hi"}`)))
+	r := httptest.NewRequest(http.MethodPost, "/team-a/helper", strings.NewReader(`{"prompt":"hi"}`))
+	h.ServeHTTP(w, r.WithContext(auth.WithCaller(r.Context(), auth.Caller{User: sandboxTestCaller})))
 	if w.Code != http.StatusServiceUnavailable || service.calls != 0 {
 		t.Errorf("response = %d %s, service calls = %d", w.Code, w.Body, service.calls)
 	}

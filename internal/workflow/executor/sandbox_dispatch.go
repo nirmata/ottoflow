@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -74,6 +73,7 @@ type SandboxDispatcher struct {
 	limiter    *namespaceLimiter
 	llmAPIKey  func(provider string) (string, error)
 	now        func() time.Time
+	timing     maintenanceTiming
 
 	// enabled is false until a version check finds a supported backend version.
 	enabled atomic.Bool
@@ -101,6 +101,7 @@ func NewSandboxDispatcher(
 		limiter:        newNamespaceLimiter(maxConcurrentPerNamespace),
 		llmAPIKey:      agent.ResolveLLMAPIKey,
 		now:            time.Now,
+		timing:         defaultMaintenanceTiming,
 		disabledReason: "the sandbox backend version has not been checked yet",
 	}
 	return d
@@ -188,6 +189,9 @@ func (d *SandboxDispatcher) dispatch(
 	if err != nil {
 		return nil, fail(stageResolve, http.StatusBadRequest, err)
 	}
+	active := metrics.SandboxesActive.WithLabelValues(ns)
+	active.Inc()
+	defer active.Dec()
 	prepared, err := d.backend.Prepare(ctx, sandbox.PrepareRequest{
 		Workspace:   workspace,
 		Credentials: sr.creds,
@@ -208,9 +212,6 @@ func (d *SandboxDispatcher) dispatch(
 		return nil, fail(stagePrepare, http.StatusInternalServerError, err)
 	}
 
-	active := metrics.SandboxesActive.WithLabelValues(ns)
-	active.Inc()
-	defer active.Dec()
 	start := d.now()
 	ready := false
 	resp, err := d.backend.Run(ctx, prepared.Handle, sandbox.RunRequest{
@@ -232,17 +233,17 @@ func (d *SandboxDispatcher) dispatch(
 	return resp, nil
 }
 
-// authorize checks that the caller's ServiceAccount may use the Agent. The invoke grant the
-// middleware checks is one grant in the release namespace, so it doesn't bound which namespace's
-// Agents a caller names.
+// authorize checks that the caller may use the Agent. The exec handler runs the same check
+// first; repeating it here keeps the dispatcher from starting a sandbox for any caller it is given.
 func (d *SandboxDispatcher) authorize(ctx context.Context, agentCRD *ottoflowv1alpha1.Agent) error {
-	user := auth.ServiceAccountFromContext(ctx)
-	if user == "" {
+	caller, ok := auth.CallerFromContext(ctx)
+	user := caller.User
+	if !ok || user == "" {
 		return fail(stageAuthorize, http.StatusUnauthorized, errors.New("no authenticated caller"))
 	}
 	sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
 		User:   user,
-		Groups: serviceAccountGroups(user),
+		Groups: caller.Groups,
 		ResourceAttributes: &authorizationv1.ResourceAttributes{
 			Namespace: agentCRD.Namespace,
 			Verb:      "use",
@@ -261,18 +262,6 @@ func (d *SandboxDispatcher) authorize(ctx context.Context, agentCRD *ottoflowv1a
 			agentCRD.Name, agentCRD.Namespace))
 	}
 	return nil
-}
-
-// serviceAccountGroups returns the groups Kubernetes puts every ServiceAccount in, so the review
-// matches bindings to those groups as TokenReview's answer would.
-func serviceAccountGroups(user string) []string {
-	groups := []string{"system:serviceaccounts", "system:authenticated"}
-	if rest, ok := strings.CutPrefix(user, "system:serviceaccount:"); ok {
-		if ns, _, ok := strings.Cut(rest, ":"); ok {
-			groups = append(groups, "system:serviceaccounts:"+ns)
-		}
-	}
-	return groups
 }
 
 func (d *SandboxDispatcher) cleanup(namespace string, h *sandbox.Handle) {
