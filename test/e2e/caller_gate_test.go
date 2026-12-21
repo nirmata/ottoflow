@@ -184,6 +184,16 @@ subjects: [{kind: ServiceAccount, name: viewer, namespace: %[1]s}]
 	It("Agent-executor accepts a caller bound to ottoflow-agent-executor-caller", func() {
 		expect(aeURL, serviceAccountToken(tenant, "ae-caller"), "{}", http.StatusBadRequest, "path must be")
 	})
+	// The handler checks "use" on Agents in the path's namespace before it looks the Agent up.
+	It("Agent-executor refuses a caller that may not use Agents in the namespace", func() {
+		expect(aeURL+tenant+"/missing", serviceAccountToken(tenant, "ae-caller"), "{}", http.StatusForbidden, "may not use")
+	})
+	It("Agent-executor lets the runner use Agents in its own namespace", func() {
+		expect(aeURL+tenant+"/missing", serviceAccountToken(tenant, runnerSA), "{}", http.StatusNotFound, "not found")
+	})
+	It("Agent-executor refuses the runner for Agents in another namespace", func() {
+		expect(aeURL+namespace+"/missing", serviceAccountToken(tenant, runnerSA), "{}", http.StatusForbidden, "may not use")
+	})
 	It("Agent-executor refuses a ServiceAccount bound only to view", func() {
 		expect(aeURL, serviceAccountToken(tenant, "viewer"), "{}", http.StatusUnauthorized, "")
 	})

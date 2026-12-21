@@ -303,6 +303,10 @@ agentExecutor:
 
   # Secret name to inject LLM provider credentials (ANTHROPIC_API_KEY, OPENAI_*, etc.) into the
   # agent-executor pod via envFrom, for Workflow steps using agentRef. Empty by default (no injection).
+  # The Secret is also mounted as files at /etc/ottoflow/llm-credentials, and a provider's API key is
+  # read from the file named after its variable (e.g. ANTHROPIC_API_KEY) on every call, so a rotated
+  # key takes effect without a restart once the kubelet refreshes the mount. The file wins over the
+  # same variable set in the environment. See docs/user/upgrades/agent-executor-key-file.md.
   llmCredentialsSecret: ""
 
   # Command (optional, defaults to /ko-app/agent-executor for ko-built images)
@@ -348,6 +352,8 @@ workflowRunner:
   # Default service account name for runner Jobs.
   # When empty, the controller derives a per-workflow "{workflow-name}-runner" service account
   # bound to the narrowed runner ClusterRole (see rbac.runnerClusterRole below).
+  # An existing derived or shared account must carry the label app.kubernetes.io/part-of: ottoflow,
+  # or runs on it fail and nothing is bound. Use a dedicated name, never "default".
   # Setting this to the controller's own service account re-grants full controller privileges
   # to every runner Job — only do this if you understand the privilege-escalation trade-off.
   serviceAccountName: ""
@@ -371,6 +377,11 @@ workflowRunner:
   # Override "app.kubernetes.io/part-of" label on runner pods (e.g. "policy-reporter" for Kyverno exemption).
   podLabelsPartOf: ""
 
+  # runAsUser / runAsGroup for runner Job pods. Set both to 0 on OpenShift so the restricted-v2 SCC
+  # assigns the UID and GID from the namespace range (no anyuid needed); the runner image runs as any UID.
+  runAsUser: 65532
+  runAsGroup: 65532
+
   # Seconds after a runner Job completes before it is deleted (0 = use default 3600). Set lower (e.g. 300) for high-frequency cron to avoid pod buildup.
   ttlSecondsAfterFinished: 0
 
@@ -378,14 +389,13 @@ workflowRunner:
   # Set to a Secret name to enable cluster-level injection, or use spec.execution.llmCredentialsSecret per run.
   llmCredentialsSecret: ""
 
-  # Name of the agent-executor CA Secret in the install namespace. For a workflow that has an agent step, the
+  # The agent-executor CA Secret in the install namespace is named by the controller's certificate manager when
+  # agent executor TLS is internal. For a workflow that has an agent step, the
   # controller publishes that Secret's certificate (tls.crt only, never the private key) as a ConfigMap of the
   # same name in the WorkflowRun's namespace and mounts it into the runner Job (as ca.crt at
   # /etc/ottoflow/agent-executor-ca) so the runner can verify agent-executor TLS. Nothing has to be created or
   # granted in that namespace: the controller's ClusterRole already lets it create and update ConfigMaps. A
-  # runner whose workflow has no agent step never calls the agent-executor and does not mount it. Defaults to
-  # the CA Secret name the controller's certificate manager uses when agent executor TLS is internal.
-  agentExecutorCASecret: ""
+  # runner whose workflow has no agent step never calls the agent-executor and does not mount it.
 
 # serve-a2a exposure configuration.
 # When enabled, the controller publishes Workflows with spec.expose.kagent set as kagent BYO
@@ -453,7 +463,7 @@ rbac:
   # Opt-in named-Secret access (break-by-default).
   # OttoFlow ships with ZERO cluster-wide Secret access for every component. Features that read a
   # Secret — automatic LLM credential injection, webhook HMAC verification, cron inputValuesFrom,
-  # agent/MCP server credentials, external-agent auth — DO NOT WORK until an operator grants access
+  # an agent step's MCP tool credentials — DO NOT WORK until an operator grants access
   # to the specific Secrets they use. Each component takes a LIST of {namespace, secretNames}
   # entries — one entry per TENANT namespace — so a multi-tenant release grants access for every
   # tenant from one values file. For each entry the chart renders a Role+RoleBinding in that

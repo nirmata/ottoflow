@@ -80,12 +80,14 @@ func main() {
 	var legacyRunnerClusterRole, legacyRunnerServiceAccount string
 	var agentExecutorCallerClusterRole string
 	var runnerConfigMapWriterClusterRole string
+	var runnerAgentUserClusterRole string
 	var workflowRunnerAgentExecutorCASecret string
 	var secretSourceNamespace string
 	var workflowRunnerImagePullSecrets string
 	var workflowRunnerImagePullPolicy string
 	var workflowRunnerPodLabelsPartOf string
 	var workflowRunnerTTLSecondsAfterFinished int
+	var workflowRunnerRunAsUser, workflowRunnerRunAsGroup int64
 	var workflowRunnerLLMCredentialsSecret string
 	var secretRefAllowedNamespacesFlag string
 	var eventTriggerAllowedNamespacesFlag string
@@ -134,6 +136,9 @@ func main() {
 	flag.StringVar(&runnerConfigMapWriterClusterRole, "runner-configmap-writer-cluster-role",
 		os.Getenv("RUNNER_CONFIGMAP_WRITER_CLUSTER_ROLE"),
 		"ClusterRole bound per run namespace to give runners ConfigMap write access there; empty disables (optional).")
+	flag.StringVar(&runnerAgentUserClusterRole, "runner-agent-user-cluster-role",
+		os.Getenv("RUNNER_AGENT_USER_CLUSTER_ROLE"),
+		"ClusterRole bound per run namespace so runners may use Agents in that namespace; empty disables (optional).")
 	flag.StringVar(&agentExecutorCallerClusterRole, "agent-executor-caller-cluster-role",
 		os.Getenv("AGENT_EXECUTOR_CALLER_CLUSTER_ROLE"),
 		"ClusterRole name for agent-executor caller RBAC; empty disables (optional).")
@@ -155,6 +160,11 @@ func main() {
 	flag.IntVar(&workflowRunnerTTLSecondsAfterFinished,
 		"workflow-runner-ttl-seconds-after-finished", 0,
 		"Seconds after runner Job completion before deletion (0 = 3600).")
+	flag.Int64Var(&workflowRunnerRunAsUser, "workflow-runner-run-as-user", 65532,
+		"runAsUser for runner Job pods; 0 omits it so the platform (e.g. OpenShift "+
+			"restricted-v2) or the image assigns the UID.")
+	flag.Int64Var(&workflowRunnerRunAsGroup, "workflow-runner-run-as-group", 65532,
+		"runAsGroup for runner Job pods; 0 omits it so the platform or the image assigns the GID.")
 	llmCredSecret := os.Getenv("WORKFLOW_RUNNER_LLM_CREDENTIALS_SECRET")
 	flag.StringVar(&workflowRunnerLLMCredentialsSecret, "workflow-runner-llm-credentials-secret",
 		llmCredSecret,
@@ -173,9 +183,9 @@ func main() {
 			"need to be mounted into the runner Job - i.e. an agentRef step's MCP tool credentials, "+
 			"which the agent-executor pod resolves with its own RBAC. It does NOT enable "+
 			"cross-namespace mounting for a workflowRun's kubeconfig, a step's externalAgentRef "+
-			"CA/auth, or a directly-called MCPServer's auth: a native Secret volume can only ever "+
+			"CA/auth, or a directly-called MCPServer's auth and env: a native Secret volume can only ever "+
 			"reach a Secret in the runner pod's own namespace, so those three are always rejected "+
-			"cross-namespace (at admission time, and again if reached anyway) regardless of this "+
+			"cross-namespace (when the runner Job is built) regardless of this "+
 			"flag. Empty (default) means same-namespace only.")
 
 	flag.StringVar(&webhookTriggerAddr, "webhook-trigger-addr", "",
@@ -221,6 +231,11 @@ func main() {
 		}
 	})
 
+	if workflowRunnerRunAsUser < 0 || workflowRunnerRunAsGroup < 0 {
+		setupLog.Error(errors.New("negative runner UID or GID"),
+			"--workflow-runner-run-as-user and --workflow-runner-run-as-group must be 0 (omit) or a positive ID")
+		os.Exit(1)
+	}
 	if workflowRunnerClusterRole == "" {
 		setupLog.Error(errors.New("workflow-runner-cluster-role not set"),
 			"--workflow-runner-cluster-role (or WORKFLOW_RUNNER_CLUSTER_ROLE) is required: it must name a "+
@@ -370,6 +385,7 @@ func main() {
 			setupLog.Error(err, "unable to create MCP server")
 			os.Exit(1)
 		}
+		mcpToolServer.RunLedger = scheduler.RunLedger
 		if err := mgr.Add(mcpToolServer); err != nil {
 			setupLog.Error(err, "unable to add MCP server to manager")
 			os.Exit(1)
@@ -442,6 +458,7 @@ func main() {
 		RunnerClusterRole:          workflowRunnerClusterRole,
 		AgentExecutorCallerRole:    agentExecutorCallerClusterRole,
 		RunnerConfigMapWriterRole:  runnerConfigMapWriterClusterRole,
+		RunnerAgentUserRole:        runnerAgentUserClusterRole,
 		AgentExecutorCASecret:      workflowRunnerAgentExecutorCASecret,
 		AgentExecutorNamespace:     agentExecutorNamespace,
 		SecretSourceNamespace:      secretSourceNamespace,
@@ -450,6 +467,8 @@ func main() {
 		ImagePullPolicy:            workflowRunnerImagePullPolicy,
 		PodLabelsPartOf:            workflowRunnerPodLabelsPartOf,
 		TTLSecondsAfterFinished:    int32(workflowRunnerTTLSecondsAfterFinished),
+		RunAsUser:                  workflowRunnerRunAsUser,
+		RunAsGroup:                 workflowRunnerRunAsGroup,
 		LLMCredentialsSecret:       workflowRunnerLLMCredentialsSecret,
 		SecretRefAllowedNamespaces: secretRefAllowedNamespaces,
 	}
@@ -507,7 +526,7 @@ func main() {
 	//
 	// Register through mgr.GetWebhookServer() rather than the raw webhookServer variable:
 	// controller-runtime only adds the webhook server as a manager Runnable inside
-	// GetWebhookServer()'s sync.Once (controller-runtime@v0.24.1/pkg/manager/internal.go:278-288).
+	// GetWebhookServer()'s sync.Once (controller-runtime@v0.25.2/pkg/manager/internal.go:279-289).
 	// Passing WebhookServer via ctrl.Options above does NOT register it as a Runnable by
 	// itself, so calling Register directly on webhookServer would silently build a server
 	// that never starts and never serves admission requests.

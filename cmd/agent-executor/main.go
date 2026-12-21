@@ -118,7 +118,7 @@ func main() {
 	mux := http.NewServeMux()
 
 	// Register lightweight exec endpoint for internal Agent CRD calls.
-	execHandler := executor.NewExecHandler(agentExecutor)
+	execHandler := executor.NewExecHandler(agentExecutor, clientset.AuthorizationV1().SubjectAccessReviews())
 	mux.Handle("/api/exec/", authenticator.Middleware(http.StripPrefix("/api/exec", execHandler)))
 
 	// Register health checks (no authentication required)
