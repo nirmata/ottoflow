@@ -143,3 +143,29 @@ func TestSARChecksVirtualCallerResource(t *testing.T) {
 		t.Fatalf("SAR user = %q", got.User)
 	}
 }
+
+// The Middleware hands the handler the TokenReview identity, user and groups, and ignores headers.
+func TestMiddlewareStoresTokenReviewCaller(t *testing.T) {
+	c := fake.NewSimpleClientset()
+	groups := []string{"system:serviceaccounts", "system:serviceaccounts:ns", "system:authenticated"}
+	c.PrependReactor("create", "tokenreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		tr := a.(k8stesting.CreateAction).GetObject().(*authenticationv1.TokenReview)
+		tr.Status = authenticationv1.TokenReviewStatus{Authenticated: true,
+			User: authenticationv1.UserInfo{Username: "system:serviceaccount:ns:sa", Groups: groups}}
+		return true, tr, nil
+	})
+	c.PrependReactor("create", "subjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		sar := a.(k8stesting.CreateAction).GetObject().(*authorizationv1.SubjectAccessReview)
+		sar.Status.Allowed = true
+		return true, sar, nil
+	})
+	var got Caller
+	var ok bool
+	next := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got, ok = CallerFromContext(r.Context()) })
+	r := bearerRequest()
+	r.Header.Set("Impersonate-User", "system:admin")
+	NewTokenReviewAndSARAuthenticator(c, "ns", "").Middleware(next).ServeHTTP(httptest.NewRecorder(), r)
+	if !ok || got.User != "system:serviceaccount:ns:sa" || strings.Join(got.Groups, ",") != strings.Join(groups, ",") {
+		t.Fatalf("caller = %+v (ok=%v), want the TokenReview identity", got, ok)
+	}
+}

@@ -102,11 +102,14 @@ The controller is the main OttoFlow manager process (e.g. `controller` or `/ko-a
 | `--workflow-runner-service-account` | `WORKFLOW_RUNNER_SERVICE_ACCOUNT` | (empty) → derived `{workflow}-runner` | Service account for the runner Job |
 | `--workflow-runner-cluster-role` | `WORKFLOW_RUNNER_CLUSTER_ROLE` | required (controller refuses to start if unset); the Helm chart sets `<fullname>-runner-role` (narrowed, runner-only role) | ClusterRole name for runner Job RBAC |
 | `--agent-executor-caller-cluster-role` | `AGENT_EXECUTOR_CALLER_CLUSTER_ROLE` | (empty) | ClusterRole for agent-executor caller RBAC; empty disables |
+| `--runner-agent-user-cluster-role` | `RUNNER_AGENT_USER_CLUSTER_ROLE` | (empty) | ClusterRole the controller binds to each runner ServiceAccount with a RoleBinding in the run's namespace, so the runner may use Agents there; empty disables |
 | `--workflow-runner-agent-executor-ca-secret` | | (empty) | Name of the agent-executor CA Secret in `--agent-executor-namespace` (internal TLS). Its certificate is published as a ConfigMap of the same name in each namespace that runs a workflow with an agent step and mounted into those runner Jobs; empty disables the CA mount |
+| `--secret-ref-allowed-namespaces` | `SECRET_REF_ALLOWED_NAMESPACES` | (empty) | Comma-separated namespaces, besides the WorkflowRun's own, that an `agentRef` step's MCP tool credential Secret may live in. It does not let a run use an Agent in another namespace: see [Use an Agent in another namespace](../rbac-secret-access.md#use-an-agent-in-another-namespace). A kubeconfig, an `externalAgentRef` CA or auth Secret and a directly-called MCPServer's auth and env Secrets must be in the run's namespace whatever this says |
 | `--secret-source-namespace` | | (empty) | Namespace to copy runner Secret-backed volumes from when missing |
 | `--workflow-runner-image-pull-secrets` | `WORKFLOW_RUNNER_IMAGE_PULL_SECRETS` | (empty) | Comma-separated Secret names for runner pod `imagePullSecrets` |
 | `--workflow-runner-image-pull-policy` | `WORKFLOW_RUNNER_IMAGE_PULL_POLICY` | `IfNotPresent` | Runner container `imagePullPolicy` |
 | `--workflow-runner-pod-labels-part-of` | `WORKFLOW_RUNNER_POD_LABELS_PART_OF` | (empty) | Value for runner pod label `app.kubernetes.io/part-of` (default in code: `ottoflow`) |
+| `--workflow-runner-run-as-user` / `--workflow-runner-run-as-group` | | `65532` | Runner pod `runAsUser` / `runAsGroup`; `0` omits the field so the platform (for example OpenShift `restricted-v2`) or the image assigns it |
 | `--workflow-runner-ttl-seconds-after-finished` | | `0` (= 3600) | Seconds before finished runner Jobs are deleted |
 | `--workflow-runner-llm-credentials-secret` | `WORKFLOW_RUNNER_LLM_CREDENTIALS_SECRET` | (empty) | Secret for LLM credential injection into runner Jobs; empty disables |
 | `--webhook-trigger-addr` | | (empty) | Address for the webhook-trigger HTTP server; empty disables |
@@ -161,6 +164,8 @@ The agent executor is the HTTPS service that runs agent steps on behalf of the w
 | `--tls-port` | `8443` | TLS server port |
 | `--agent-executor-caller-namespace` | `ottoflow` | Namespace for RBAC auth (SubjectAccessReview checks `callers.gate.ottoflow.nirmata.io/agent-executor-caller` in this namespace) |
 | `-v` | `0` | klog verbosity level (e.g. `-v=2` for troubleshooting, `-v=4` for deep debugging). See [Logging](logging.md). |
+
+When `agentExecutor.llmCredentialsSecret` is set, the Secret is mounted at `/etc/ottoflow/llm-credentials` and a provider's API key is read from the file named after its variable (for example `ANTHROPIC_API_KEY`) on every agent call. Rotating the Secret therefore needs no restart; it is eventually consistent (up to the kubelet sync period plus cache propagation), not instant. A missing or blank file falls back to the environment variable; an unreadable file logs an error once and falls back; any other read error fails the step. For what happens to runs in flight, see [In-flight runs during a rotation](../tasks/installation.md#in-flight-runs-during-a-rotation).
 
 Nirmata credentials for LLM are used by the **workflow runner** when it executes agent steps (set via env vars in the runner pod), not by the agent-executor binary itself.
 

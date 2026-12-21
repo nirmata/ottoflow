@@ -44,7 +44,24 @@ const MCPCallerResourceName = "mcp-caller"
 
 type contextKey string
 
-const serviceAccountContextKey contextKey = "serviceAccount"
+const callerContextKey contextKey = "caller"
+
+// Caller is the identity TokenReview returned for a request.
+type Caller struct {
+	User   string
+	Groups []string
+}
+
+// WithCaller returns ctx carrying the authenticated caller.
+func WithCaller(ctx context.Context, c Caller) context.Context {
+	return context.WithValue(ctx, callerContextKey, c)
+}
+
+// CallerFromContext returns the caller the Middleware authenticated, if any.
+func CallerFromContext(ctx context.Context) (Caller, bool) {
+	c, ok := ctx.Value(callerContextKey).(Caller)
+	return c, ok
+}
 
 // TokenReviewAndSARAuthenticator authenticates by validating the bearer token (TokenReview)
 // and then checking that the identity has a specific RBAC permission (SubjectAccessReview).
@@ -82,12 +99,17 @@ func (a *TokenReviewAndSARAuthenticator) WithAudiences(audiences ...string) *Tok
 
 // AuthenticateRequest validates the bearer token and then checks RBAC via SubjectAccessReview.
 func (a *TokenReviewAndSARAuthenticator) AuthenticateRequest(r *http.Request) (string, error) {
+	c, err := a.authenticate(r)
+	return c.User, err
+}
+
+func (a *TokenReviewAndSARAuthenticator) authenticate(r *http.Request) (Caller, error) {
 	authHeader := r.Header.Get("Authorization")
 	if authHeader == "" {
-		return "", fmt.Errorf("missing Authorization header")
+		return Caller{}, fmt.Errorf("missing Authorization header")
 	}
 	if !strings.HasPrefix(authHeader, "Bearer ") {
-		return "", fmt.Errorf("invalid Authorization header format")
+		return Caller{}, fmt.Errorf("invalid Authorization header format")
 	}
 	token := strings.TrimPrefix(authHeader, "Bearer ")
 
@@ -100,20 +122,20 @@ func (a *TokenReviewAndSARAuthenticator) AuthenticateRequest(r *http.Request) (s
 	result, err := a.k8sClient.AuthenticationV1().TokenReviews().Create(ctx, tokenReview, metav1.CreateOptions{})
 	if err != nil {
 		klog.V(4).ErrorS(err, "TokenReview API call failed")
-		return "", fmt.Errorf("token validation failed: %w", err)
+		return Caller{}, fmt.Errorf("token validation failed: %w", err)
 	}
 	if !result.Status.Authenticated {
 		klog.V(4).InfoS("TokenReview returned not authenticated", "error", result.Status.Error)
-		return "", fmt.Errorf("token not authenticated: %s", result.Status.Error)
+		return Caller{}, fmt.Errorf("token not authenticated: %s", result.Status.Error)
 	}
 	// An audience-unaware reviewer can answer authenticated=true without having checked the
 	// requested audiences, so when audiences were asked for, the answer must name at least one.
 	if len(a.audiences) > 0 && !slices.ContainsFunc(result.Status.Audiences, func(got string) bool { return slices.Contains(a.audiences, got) }) {
-		return "", fmt.Errorf("token not validated for the required audience")
+		return Caller{}, fmt.Errorf("token not validated for the required audience")
 	}
 	saName := result.Status.User.Username
 	if !strings.HasPrefix(saName, "system:serviceaccount:") {
-		return "", fmt.Errorf("invalid service account format: %s", saName)
+		return Caller{}, fmt.Errorf("invalid service account format: %s", saName)
 	}
 
 	// 2) SubjectAccessReview: can this identity invoke the caller resource in the check namespace?
@@ -133,16 +155,16 @@ func (a *TokenReviewAndSARAuthenticator) AuthenticateRequest(r *http.Request) (s
 	sarResult, err := a.k8sClient.AuthorizationV1().SubjectAccessReviews().Create(ctx, sar, metav1.CreateOptions{})
 	if err != nil {
 		klog.V(4).ErrorS(err, "SubjectAccessReview API call failed")
-		return "", fmt.Errorf("permission check failed: %w", err)
+		return Caller{}, fmt.Errorf("permission check failed: %w", err)
 	}
 	if !sarResult.Status.Allowed {
 		klog.Warningf("ServiceAccount %s denied: no %s on %s.%s/%s in namespace %s (SAR denied)",
 			saName, CallerVerb, CallerResource, CallerAPIGroup, a.checkResource, a.checkNamespace)
-		return "", fmt.Errorf("service account %s not allowed", saName)
+		return Caller{}, fmt.Errorf("service account %s not allowed", saName)
 	}
 
 	klog.V(4).InfoS("Successfully authenticated request via RBAC", "serviceAccount", saName)
-	return saName, nil
+	return Caller{User: saName, Groups: result.Status.User.Groups}, nil
 }
 
 // Middleware creates an HTTP middleware that authenticates using TokenReview + SAR.
@@ -152,13 +174,12 @@ func (a *TokenReviewAndSARAuthenticator) Middleware(next http.Handler) http.Hand
 			next.ServeHTTP(w, r)
 			return
 		}
-		saName, err := a.AuthenticateRequest(r)
+		caller, err := a.authenticate(r)
 		if err != nil {
 			klog.V(4).InfoS("Authentication failed", "error", err, "path", r.URL.Path)
 			http.Error(w, fmt.Sprintf("Unauthorized: %v", err), http.StatusUnauthorized)
 			return
 		}
-		ctx := context.WithValue(r.Context(), serviceAccountContextKey, saName)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		next.ServeHTTP(w, r.WithContext(WithCaller(r.Context(), caller)))
 	})
 }

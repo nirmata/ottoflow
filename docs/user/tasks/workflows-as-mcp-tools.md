@@ -57,14 +57,15 @@ default: an endpoint that runs workflows is not something to open without asking
 
 The server speaks plain HTTP, like the webhook trigger. Terminate TLS at an ingress or a
 service mesh sidecar if callers are outside the cluster.
+A proxy or sidecar that forwards to the server over `127.0.0.1` must rewrite Host to `localhost`, and `kubectl port-forward` callers use `localhost:<port>`. Loopback Hosts such as `127.0.0.1:<port>` and `[::1]:<port>` are accepted; only a non-loopback Host forwarded over loopback gets 403 `invalid Host header`. See [Upgrading: MCP protocol negotiation and the `/mcp` Host check](../upgrades/mcp-protocol-negotiation.md).
 
 ## Authorizing callers
 
 A caller presents a ServiceAccount token as `Authorization: Bearer <token>`. The server
 runs a **TokenReview** to establish who that is, then a **SubjectAccessReview** asking
-whether that identity may `invoke` `callers.gate.ottoflow.nirmata.io/mcp-caller`. If it may, the call proceeds. A hand-written Role on `configmaps/mcp-caller` no longer works; re-grant it with verb `invoke` on `callers.gate.ottoflow.nirmata.io`.
+whether that identity may `invoke` `callers.gate.ottoflow.nirmata.io/mcp-caller`. If it may, the call proceeds. The SubjectAccessReview asks the API server's whole authorizer chain, not only RBAC: on a cluster with an authorization webhook ahead of RBAC, a webhook that allows `invoke` on `callers.gate.ottoflow.nirmata.io` lets the caller in with no Role or binding, and one that denies it refuses the caller even when a binding exists. A hand-written Role on `configmaps/mcp-caller` no longer works; re-grant it with verb `invoke` on `callers.gate.ottoflow.nirmata.io`.
 
-So "who may invoke workflows" is a RoleBinding:
+So, with RBAC, "who may invoke workflows" is a ClusterRoleBinding, or a RoleBinding in the namespace OttoFlow is installed in:
 
 ```bash
 kubectl create clusterrolebinding kagent-ottoflow-mcp-caller \
@@ -72,7 +73,7 @@ kubectl create clusterrolebinding kagent-ottoflow-mcp-caller \
   --serviceaccount=kagent:kagent
 ```
 
-There is no shared secret and nothing to rotate; revoking access is deleting the
+There is no shared secret and nothing to rotate; with RBAC, revoking access is deleting the
 binding. This is the same model the agent-executor uses, with a separate ClusterRole:
 calling the agent executor and running any workflow in the cluster are different grants,
 and one role for both would make the narrower one impossible to give out.
@@ -161,3 +162,5 @@ spec:
   "may this identity invoke *this* workflow". A caller that is allowed in can call every
   workflow the server lists.
 - **No TLS of its own.** Terminate it in front of the Service.
+- **Request bodies are capped at 4 MiB.** A larger POST gets `413 Request Entity Too Large`
+  with a JSON-RPC error.

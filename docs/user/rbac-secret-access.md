@@ -76,8 +76,8 @@ both meant to target that tenant namespace, not the install namespace.
 
 ## Features that break by default, and how to turn each one on
 
-Each of these reads a Secret and therefore does nothing until you grant access to the
-specific Secret it uses. The Secret must live in the namespace the feature reads it from
+Each of these reads a Secret through the Kubernetes API and therefore does nothing until you
+grant access to the specific Secret it uses. The Secret must live in the namespace the feature reads it from
 (usually the WorkflowRun's own namespace; for cron and webhook triggers, the Workflow's
 namespace; for the well-known LLM credentials Secret, the run's namespace unless overridden).
 
@@ -85,11 +85,19 @@ namespace; for the well-known LLM credentials Secret, the run's namespace unless
 | --- | --- | --- |
 | Automatic LLM credential injection (`spec.execution.llmCredentialsSecret` / the well-known Secret) — an **unconditionally reachable Nirmata-provider agent step** (or `modelProvider` unset), and the run supplies none of `NIRMATA_LLM_TOKEN` / `NIRMATA_LLM_SERVICEACCOUNT_TOKEN` / `NIRMATA_LLM_APIKEY` itself | The named credentials Secret | The WorkflowRun **fails**, terminally, with the RBAC remediation naming the Secret, the namespaced Role to add, `rbac.secretAccess`, and a `kubectl auth can-i` check to confirm it. A `LLMCredentialsForbidden` Warning event is recorded too, but the run does not proceed — this workflow genuinely needed the credentials. There is no flag to opt out of this failure: the only remedies are granting the Role below, or removing the cluster-wide/per-run `llmCredentialsSecret` configuration so the feature has nothing to read. This read is authorization-gated: the controller asks the API server, via a `SelfSubjectAccessReview`, whether it is allowed to `get` this exact Secret *before* attempting the read. A denial reported by that check fails the run the same way, without ever attempting the read; the check being unavailable or inconclusive is not itself a denial — it simply defers to the read, which retries on its own (via the controller's normal backoff) if the authorizer is genuinely down. See "Telling which check caught a Symptom A denial" below for how to tell which check caught a denial. |
 | Automatic LLM credential injection — **no agent step**, **or the agent step is behind `matchConditions`, has `failurePolicy: Continue`, or is inside a `forEach`** (none of those are guaranteed to run, so a denied read there can never be distinguished from one that simply never mattered), **or** the run supplies its own Nirmata token via `spec.execution.job.env` | The named credentials Secret | Unchanged: injection is skipped, a `LLMCredentialsForbidden` Warning event is recorded, and the run proceeds — the denied read cannot affect a run that has no guaranteed use for these credentials, or already has its own. |
-| Automatic LLM credential injection — **any non-Nirmata provider** (`openai`, `anthropic`, `gemini`, `google`, `azure-openai`, `local`) | The named credentials Secret | Also unchanged: skipped with the Warning event, and this can never regress into a failure — the injected well-known Secret is not a credential source for these providers at all. Their API keys come from the **agent-executor's own process environment**, wired separately via the `agentExecutor.llmCredentialsSecret` Helm value (a distinct Secret, read by a distinct ServiceAccount); see `api/v1alpha1/agent_types.go`'s `Agent.Spec.Config` doc comment: "API keys are NOT read from here; they come from the agent-executor process environment." |
+| Automatic LLM credential injection — **any non-Nirmata provider** (`openai`, `anthropic`, `gemini`, `google`, `azure-openai`, `local`) | The named credentials Secret | Also unchanged: skipped with the Warning event, and this can never regress into a failure — the injected well-known Secret is not a credential source for these providers at all. Their API keys come from the **agent-executor itself** (its mounted key file, else its process environment), wired separately via the `agentExecutor.llmCredentialsSecret` Helm value (a distinct Secret, read by a distinct ServiceAccount); see `api/v1alpha1/agent_types.go`'s `Agent.Spec.Config` doc comment: "API keys are NOT read from here". |
 | Runner Secret volume copy (`spec.execution.job.volumes` referencing a Secret) | The referenced Secret | If the Secret already lives in the run namespace, only `secrets get` there is needed. If it lives in a **different** namespace, the controller also has to `create` a copy in the run namespace — see the cross-namespace note below. Either way, denial fails the WorkflowRun **Failed** with an actionable message naming what to grant. |
 | Cron trigger `inputValuesFrom` | The Secret backing each cron input | The scheduled fire logs an actionable error and does not create the run for that tick; the schedule keeps ticking. |
 | Webhook trigger HMAC verification | The HMAC signing-key Secret | Every delivery returns `401 Unauthorized`. |
-| Agent / MCP server credentials, external-agent auth, cluster kubeconfig | The referenced auth Secret | The step fails when it tries to use the credential. |
+| An `agentRef` step's MCP tool credentials (the MCPServers named in the Agent's `mcpTools`) | The referenced auth Secret, read by the agent-executor | The step fails when it tries to use the credential. |
+
+The following do not break by default and need **no grant**: the controller mounts the Secret into the runner Job as a native volume that the
+kubelet reads, so the Secret must live in the WorkflowRun's own namespace (a cross-namespace reference is
+always rejected, whatever `--secret-ref-allowed-namespaces` says).
+
+- the auth and env Secrets of an MCPServer that a step calls directly (`mcpToolCall`)
+- a step's `externalAgentRef` CA and auth Secrets
+- a WorkflowRun's `clusterRef.kubeConfigSecretRef`
 
 ### The remediation Role
 
@@ -292,6 +300,37 @@ The copy never takes a `kubernetes.io/tls` Secret out of the namespaces set by `
 `--agent-executor-namespace` (both the install namespace by default); a run that asks for one fails,
 and the Secret must be created in the run's namespace.
 
+### Use an Agent in another namespace
+
+Before it runs an `agentRef` step, the agent-executor checks that the runner may `use`
+`agents.ottoflow.nirmata.io` in the Agent's namespace. The controller grants this only in the
+run's own namespace: it binds each runner ServiceAccount it manages to the `ottoflow-agent-user`
+ClusterRole with a RoleBinding there. When `agentRef.namespace` names another namespace, grant
+`use` on Agents in that namespace to the runner ServiceAccount, or the step fails with `403`:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: team-a-my-workflow-runner-agent-user
+  namespace: shared-agents        # the Agent's namespace
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ottoflow-agent-user
+subjects:
+  - kind: ServiceAccount
+    name: my-workflow-runner      # the run's runner ServiceAccount
+    namespace: team-a             # the run's namespace
+```
+
+The check names the Agent, so a Role with `resourceNames` can limit the grant to specific Agents.
+This grant is separate from `--secret-ref-allowed-namespaces`, which only sets where the Agent's MCP
+tool credential Secrets may live. For a run with an explicit `spec.execution.job.serviceAccountName`,
+the controller binds nothing, so grant that account `use` on Agents in every namespace whose Agents it
+runs, including the run's own. With `rbac.create=false` the chart renders no `ottoflow-agent-user`
+role; create an equivalent ClusterRole and pass it with `--runner-agent-user-cluster-role`.
+
 ## The Helm shortcut
 
 If you install with the chart, you don't have to hand-write the manifest above. Each component
@@ -384,12 +423,13 @@ install namespace, and no Secret access is granted anywhere else — so the runn
 Secret and the controller never copies it. Instead, before it creates the runner Job, the
 controller publishes the CA **certificate only** (`tls.crt`; never `tls.key`) as a ConfigMap in
 the WorkflowRun's namespace, named after the CA Secret
-(`--workflow-runner-agent-executor-ca-secret`, chart value `workflowRunner.agentExecutorCASecret`,
-default `<agent-executor>.<install-namespace>.svc.tls-ca`), and mounts that ConfigMap into the
+(`--workflow-runner-agent-executor-ca-secret`, which the chart sets to
+`<agent-executor>.<install-namespace>.svc.tls-ca`; the chart value
+`workflowRunner.agentExecutorCASecret` is retired and fails the render when set with internal TLS; see [Upgrading: `workflowRunner.agentExecutorCASecret` is retired](upgrades/retired-agent-executor-ca-secret-value.md)), and mounts that ConfigMap into the
 runner Job as `ca.crt`. A certificate is public material; a ConfigMap needs none of the Secret
 RBAC this document is about, and the controller's ClusterRole already lets it create, read and
 update ConfigMaps. Nothing has to be created or granted in the tenant namespace. A workflow
-without an agent step gets neither the ConfigMap nor the mount.
+without an agent step gets neither the ConfigMap nor the mount. Every runner Job reserves the volume name `agent-executor-ca`; see [Upgrading: the `agent-executor-ca` volume name is reserved](upgrades/reserved-agent-executor-ca-volume-name.md).
 
 The ConfigMap is labelled `app.kubernetes.io/part-of: ottoflow` and has no owner: it is shared by
 every run in the namespace and stays until the namespace goes. The controller rewrites it
