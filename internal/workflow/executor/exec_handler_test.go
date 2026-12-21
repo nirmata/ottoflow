@@ -39,11 +39,13 @@ func buildExecTestScheme() *k8sruntime.Scheme {
 	return s
 }
 
-// newExecHandler creates an ExecHandler backed by a fake k8s client and mock executor.
-func newExecHandler(agentCRD *ottoflowv1alpha1.Agent, mock agent.AgentExecutor) *ExecHandler {
+// newExecHandler creates an ExecHandler backed by a fake k8s client and mock executor, serving an
+// authenticated caller that every SubjectAccessReview allows.
+func newExecHandler(agentCRD *ottoflowv1alpha1.Agent, mock agent.AgentExecutor) http.Handler {
 	k8sClient := fake.NewClientBuilder().WithScheme(buildExecTestScheme()).WithObjects(agentCRD).Build()
 	oe := NewOttoFlowAgentExecutorWithAgentExecutor(k8sClient, mock)
-	return NewExecHandler(oe)
+	sar, _ := sarClient(true, nil)
+	return withCaller(NewExecHandler(oe, sar.AuthorizationV1().SubjectAccessReviews()), testCaller)
 }
 
 // doExecPOST sends a POST to the handler and returns the recorder.

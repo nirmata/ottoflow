@@ -9,7 +9,6 @@ package executor
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"reflect"
 	"sync"
@@ -25,6 +24,7 @@ import (
 	kyvernojson "github.com/kyverno/sdk/extensions/cel/libs/json"
 	kyvernoresource "github.com/kyverno/sdk/extensions/cel/libs/resource"
 	kyvernoyaml "github.com/kyverno/sdk/extensions/cel/libs/yaml"
+	utiljson "k8s.io/apimachinery/pkg/util/json"
 	apiservercel "k8s.io/apiserver/pkg/cel/environment"
 	"k8s.io/client-go/kubernetes"
 	metricsclientset "k8s.io/metrics/pkg/client/clientset/versioned"
@@ -504,6 +504,16 @@ func convertCELValueToNative(val ref.Val) interface{} {
 		return nil
 	}
 
+	// Unwrap an optional (optional.of(x), optional.none()). ConvertToNative would turn
+	// an optional map into map[interface{}]interface{}, which encoding/json cannot
+	// encode, so every later checkpoint save would fail.
+	if opt, ok := val.(*types.Optional); ok {
+		if !opt.HasValue() {
+			return nil
+		}
+		return convertCELValueToNative(opt.GetValue())
+	}
+
 	// Handle Mapper (map-like types) by iterating and extracting key-value pairs
 	if mapper, ok := val.(traits.Mapper); ok {
 		result := make(map[string]interface{})
@@ -661,7 +671,7 @@ func (e *CELEvaluator) EvaluateStepOutputs(ctx context.Context, step ottoflowv1a
 		if outputDef.Value != nil {
 			// Unmarshal JSON value to Go interface{}
 			var valueData interface{}
-			if err := json.Unmarshal(outputDef.Value.Raw, &valueData); err != nil {
+			if err := utiljson.Unmarshal(outputDef.Value.Raw, &valueData); err != nil {
 				return nil, fmt.Errorf("failed to unmarshal output '%s' value: %w", outputDef.Name, err)
 			}
 			result, err = e.EvaluateOutputValue(ctx, valueData, vars)
@@ -693,6 +703,10 @@ func (e *CELEvaluator) EvaluateOutputValue(ctx context.Context, value interface{
 		result, err := e.tryEvaluateAsCEL(ctx, v, vars)
 		if err == nil {
 			return result, nil
+		}
+		// A cancel is not an ordinary evaluation failure: the literal fallback would store the expression text as the value.
+		if ctx.Err() != nil {
+			return nil, err
 		}
 		// Evaluation failed or not a CEL expression, return literal string
 		return v, nil
