@@ -677,6 +677,9 @@ func TestGuardedStatusWritesFenceNewerAttempt(t *testing.T) {
 		"failure": func(c client.Client, key client.ObjectKey, run *ottoflowv1alpha1.WorkflowRun) {
 			persistExecutionFailure(context.Background(), c, key, run, "job", "pod", "boom")
 		},
+		"startup-failure": func(c client.Client, key client.ObjectKey, run *ottoflowv1alpha1.WorkflowRun) {
+			updateExecutionFailure(context.Background(), c, key, run, "job", "pod", "startup failure")
+		},
 		// After the signal the success write uses preserveTerminalStatus; no Job object, so the Job check fails open.
 		"success-after-signal": func(c client.Client, key client.ObjectKey, run *ottoflowv1alpha1.WorkflowRun) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -750,9 +753,11 @@ func TestGuardedStatusWritesFenceNewerAttempt(t *testing.T) {
 			stored := storedAt(ottoflowv1alpha1.WorkflowRunPhaseRunning, 1)
 			c, updates := ctxAwareClient(stored)
 			key := client.ObjectKeyFromObject(stored)
+			before := mustLoadWorkflowRun(context.Background(), c, key)
 			write(c, key, runnerAt(1))
 			after := mustLoadWorkflowRun(context.Background(), c, key)
-			if *updates != 1 || after.Status.Message == "newer attempt" {
+			// The startup-failure write replaces only Execution, so compare the whole status.
+			if *updates != 1 || reflect.DeepEqual(after.Status, before.Status) {
 				t.Fatalf("same-attempt write dropped: updates=%d status=%+v", *updates, after.Status)
 			}
 		})
@@ -859,8 +864,9 @@ func TestStartupFailureMergesLatestExecutionOnly(t *testing.T) {
 						attempts++
 						if attempts == 1 {
 							latest := mustLoadWorkflowRun(ctx, c, key)
+							// Same attempt: a raised Attempts means a newer attempt, whose status the
+							// write must leave alone (TestGuardedStatusWritesFenceNewerAttempt).
 							latest.Status.Message = "newer controller state"
-							latest.Status.Execution.Attempts = 4
 							latest.Status.Execution.LastTerminationReason = "Evicted"
 							if err := c.Status().Update(ctx, latest); err != nil {
 								return err
@@ -872,7 +878,7 @@ func TestStartupFailureMergesLatestExecutionOnly(t *testing.T) {
 					},
 				})
 			}
-			updateExecutionFailure(context.Background(), c, key, newRun(), "job", "pod", "startup failure")
+			updateExecutionFailure(context.Background(), c, key, run.DeepCopy(), "job", "pod", "startup failure")
 			stored := mustLoadWorkflowRun(context.Background(), base, key)
 			execution := stored.Status.Execution
 			if execution == nil || execution.Phase != "Failed" || execution.Message != "startup failure" ||

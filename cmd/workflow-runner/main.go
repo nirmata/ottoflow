@@ -883,12 +883,15 @@ func updateExecutionFailure(
 	if podName == "" {
 		podName = os.Getenv("POD_NAME")
 	}
+	// Attempts is the value this runner loaded. persistWorkflowRunStatus compares it with the stored
+	// value to skip the write once a newer attempt owns the run; the merge then keeps the stored value.
 	status := ottoflowv1alpha1.WorkflowRunStatus{Execution: &ottoflowv1alpha1.WorkflowRunExecutionStatus{
 		Phase:          string(ottoflowv1alpha1.WorkflowRunPhaseFailed),
 		JobName:        jobName,
 		PodName:        podName,
 		Message:        message,
 		CompletionTime: &now,
+		Attempts:       executionAttempts(workflowRun.Status.Execution),
 	}}
 	if err := persistWorkflowRunStatus(ctx, controlClient, runKey, status, mergeStartupFailure); err != nil {
 		keys := append(
@@ -934,7 +937,7 @@ func persistWorkflowRunStatus(
 		// A newer attempt owns the run now. This relies on the payload's attempts being the value this
 		// runner loaded: the executor never assigns Status.Execution, so it stays at that value.
 		storedAttempts, runnerAttempts := executionAttempts(latest.Status.Execution), executionAttempts(status.Execution)
-		if policy == preserveTerminalStatus && storedAttempts > runnerAttempts {
+		if (policy == preserveTerminalStatus || policy == mergeStartupFailure) && storedAttempts > runnerAttempts {
 			klog.InfoS("not overwriting WorkflowRun status of a newer attempt",
 				logging.KeyNamespace, runKey.Namespace, logging.KeyWorkflowRun, runKey.Name,
 				"storedAttempts", storedAttempts, "runnerAttempts", runnerAttempts)
