@@ -504,6 +504,16 @@ func convertCELValueToNative(val ref.Val) interface{} {
 		return nil
 	}
 
+	// Unwrap an optional (optional.of(x), optional.none()). ConvertToNative would turn
+	// an optional map into map[interface{}]interface{}, which encoding/json cannot
+	// encode, so every later checkpoint save would fail.
+	if opt, ok := val.(*types.Optional); ok {
+		if !opt.HasValue() {
+			return nil
+		}
+		return convertCELValueToNative(opt.GetValue())
+	}
+
 	// Handle Mapper (map-like types) by iterating and extracting key-value pairs
 	if mapper, ok := val.(traits.Mapper); ok {
 		result := make(map[string]interface{})
