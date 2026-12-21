@@ -9,6 +9,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -37,6 +38,16 @@ func (c *secretRefPolicyClient) Get(ctx context.Context, key client.ObjectKey, o
 		}
 	}
 	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+// List refuses a *corev1.SecretList, which the namespace check cannot cover: the agent-executor reads
+// each Secret by name. The wrapper offers no Watch, since it embeds client.Client, not client.WithWatch.
+func (c *secretRefPolicyClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, isSecretList := list.(*corev1.SecretList); isSecretList {
+		return errors.New("listing Secrets is not allowed: the agent-executor reads a Secret by name, " +
+			"so that the Secret reference namespace policy applies")
+	}
+	return c.Client.List(ctx, list, opts...)
 }
 
 func (c *secretRefPolicyClient) checkNamespace(ctx context.Context, key client.ObjectKey) error {

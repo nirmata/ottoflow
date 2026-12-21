@@ -193,3 +193,32 @@ func TestSecretRefPolicyLeavesOtherReadsAlone(t *testing.T) {
 		t.Fatalf("config = %+v", b.cfg)
 	}
 }
+
+// A Secret List would skip the per-Secret namespace check, so it is refused, even in the caller's own
+// namespace, and the wrapped client offers no Watch. Other lists pass through.
+func TestSecretRefPolicyRefusesSecretListAndWatch(t *testing.T) {
+	ctx := callerContext(t, "system:serviceaccount:team-a:wf-runner")
+	s := runtime.NewScheme()
+	utilruntime.Must(ottoflowv1alpha1.AddToScheme(s))
+	utilruntime.Must(corev1.AddToScheme(s))
+	c := NewSecretRefPolicyClient(fake.NewClientBuilder().WithScheme(s).
+		WithObjects(policySecret("team-a"), policySecret("team-b"), policyTestServer("team-a", httpServerSpec(nil))).Build(), nil)
+	for name, opts := range map[string][]client.ListOption{
+		"all namespaces": nil, "caller namespace": {client.InNamespace("team-a")}, "other namespace": {client.InNamespace("team-b")},
+	} {
+		secrets := &corev1.SecretList{}
+		if err := c.List(ctx, secrets, opts...); err == nil || !strings.Contains(err.Error(), "listing Secrets is not allowed") {
+			t.Errorf("%s: List returned %d Secrets, err %v; want a refusal", name, len(secrets.Items), err)
+		}
+		if len(secrets.Items) != 0 {
+			t.Errorf("%s: a refused List filled in %d Secrets", name, len(secrets.Items))
+		}
+	}
+	servers := &ottoflowv1alpha1.MCPServerList{}
+	if err := c.List(ctx, servers); err != nil || len(servers.Items) != 1 {
+		t.Errorf("MCPServer List = %d items, %v; want 1, nil", len(servers.Items), err)
+	}
+	if _, ok := c.(client.WithWatch); ok {
+		t.Error("the wrapped client offers Watch, which reads Secrets without the namespace check")
+	}
+}
