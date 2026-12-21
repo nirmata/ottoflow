@@ -29,6 +29,7 @@ func TestAgentValidatorConfigWarnings(t *testing.T) {
 		name         string
 		provider     string
 		config       map[string]string
+		thinking     *ottoflowv1alpha1.AgentThinking
 		wantCount    int
 		wantContains []string
 	}{
@@ -44,6 +45,32 @@ func TestAgentValidatorConfigWarnings(t *testing.T) {
 			config:       map[string]string{"skipVerifySSL": "false"},
 			wantCount:    1,
 			wantContains: []string{"azure-openai is not supported"},
+		},
+		{
+			name:         "non-empty thinking on a provider other than anthropic is reported",
+			provider:     "openai",
+			thinking:     &ottoflowv1alpha1.AgentThinking{Type: "disabled"},
+			wantCount:    1,
+			wantContains: []string{"spec.thinking", "only for modelProvider anthropic", "FAIL", `"openai"`},
+		},
+		{
+			name:         "effort-only thinking on a provider other than anthropic is reported",
+			provider:     "openai",
+			thinking:     &ottoflowv1alpha1.AgentThinking{Effort: "low"},
+			wantCount:    1,
+			wantContains: []string{"spec.thinking", "only for modelProvider anthropic", "FAIL", `"openai"`},
+		},
+		{
+			name:      "empty thinking on a provider other than anthropic produces no warnings",
+			provider:  "openai",
+			thinking:  &ottoflowv1alpha1.AgentThinking{},
+			wantCount: 0,
+		},
+		{
+			name:      "thinking on anthropic produces no warnings",
+			provider:  "anthropic",
+			thinking:  &ottoflowv1alpha1.AgentThinking{Type: "disabled", Effort: "low"},
+			wantCount: 0,
 		},
 		{
 			name:      "openai produces no warnings",
@@ -99,6 +126,7 @@ func TestAgentValidatorConfigWarnings(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := agentWithConfig(tc.config)
 			a.Spec.ModelProvider = tc.provider
+			a.Spec.Thinking = tc.thinking
 			warnings, err := v.ValidateCreate(context.Background(), a)
 			if err != nil {
 				t.Fatalf("ValidateCreate returned an error, want warnings only: %v", err)
@@ -118,7 +146,7 @@ func TestAgentValidatorConfigWarnings(t *testing.T) {
 
 // Unknown config keys must never block admission: spec.config is free-form and an
 // alternative AgentExecutor may read keys this build does not know about.
-func TestAgentValidatorNeverRejects(t *testing.T) {
+func TestAgentValidatorConfigNeverRejects(t *testing.T) {
 	v := &AgentValidator{}
 	agent := agentWithConfig(map[string]string{"totallyUnknown": "v", "skipVerifySSL": "maybe"})
 
@@ -130,5 +158,36 @@ func TestAgentValidatorNeverRejects(t *testing.T) {
 	}
 	if _, err := v.ValidateDelete(context.Background(), agent); err != nil {
 		t.Errorf("ValidateDelete returned an error: %v", err)
+	}
+}
+
+func TestAgentValidatorExecutionMode(t *testing.T) {
+	tests := []struct {
+		name    string
+		mode    ottoflowv1alpha1.AgentExecutionMode
+		wantErr bool
+	}{
+		{name: "unset is allowed", mode: ""},
+		{name: "service is allowed", mode: ottoflowv1alpha1.AgentExecutionModeService},
+		{name: "sandbox is rejected", mode: ottoflowv1alpha1.AgentExecutionModeSandbox, wantErr: true},
+	}
+	v := &AgentValidator{}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := agentWithConfig(nil)
+			agent.Spec.ExecutionMode = tt.mode
+
+			_, createErr := v.ValidateCreate(context.Background(), agent)
+			_, updateErr := v.ValidateUpdate(context.Background(), agentWithConfig(nil), agent)
+			for op, err := range map[string]error{"ValidateCreate": createErr, "ValidateUpdate": updateErr} {
+				if tt.wantErr {
+					if err == nil || !strings.Contains(err.Error(), `spec.executionMode "sandbox" is not supported yet`) {
+						t.Errorf("%s: got %v, want the sandbox rejection", op, err)
+					}
+				} else if err != nil {
+					t.Errorf("%s rejected executionMode %q: %v", op, tt.mode, err)
+				}
+			}
+		})
 	}
 }

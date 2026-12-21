@@ -52,7 +52,7 @@ See [`cli/README.md`](../../../cli/README.md) for CLI usage and flags.
 
 **Option A: Via Helm (recommended)**
 
-Use `helm upgrade --install` so installs and upgrades both work:
+Before every upgrade, apply the CRDs first (see [Upgrading](#upgrading)). Use `helm upgrade --install` to install or upgrade:
 
 From OCI registry (recommended, works for public and private repos):
 
@@ -90,7 +90,31 @@ See the [Helm Chart README](../../../charts/ottoflow/README.md) for chart option
 
 ## Upgrading
 
+Helm never upgrades CRDs. Before every `helm upgrade`, apply the CRDs for the version you are upgrading to:
+
+```bash
+helm show crds oci://ghcr.io/nirmata/ottoflow --version <the version you are upgrading to> | kubectl apply --server-side --force-conflicts -f -
+```
+
 Read the [upgrade notes](../upgrades/) before you upgrade. Chart-specific steps are in the chart README's [Upgrading](../../../charts/ottoflow/README.md#upgrading) section, and A2A caller authentication is in [Securing A2A callers](workflows-as-a2a-agents.md#securing-a2a-callers).
+
+## Rotating LLM provider keys (optional)
+
+Set `agentExecutor.llmCredentialsSecret` to a Secret whose keys are named after the provider variables (for example `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`). The agent-executor reads the key file on every agent call, so patching the Secret rotates the key without a restart or redeploy:
+
+```bash
+kubectl patch secret llm-credentials -n ottoflow -p '{"stringData":{"ANTHROPIC_API_KEY":"<new-key>"}}'
+```
+
+Rotation is eventually consistent: it lands after the kubelet refreshes the mounted Secret (up to the kubelet sync period plus cache propagation), not instantly. See [the upgrade note](../upgrades/agent-executor-key-file.md).
+
+For a script that fetches a key from a token endpoint and patches the Secret, see the [LLM key rotation sample](../../../samples/credential-rotation/README.md).
+
+### In-flight runs during a rotation
+
+- A running agent step keeps the key it read when it started. The next agent step reads the rotated key once the kubelet refreshes the mount.
+- `NIRMATA_*` values (enterprise plugin only) in a runner pod, whether injected from the runner's LLM credentials Secret or set in `spec.execution.job.env`, stay as they were at pod start for the life of that pod (normally the whole run). New runs get the new value.
+- Neither the agent-executor nor the runner retries on an auth failure. Keep the old key valid for at least the kubelet refresh delay plus the longest agent step, and for `NIRMATA_*` values the longest run. Otherwise in-flight steps fail with the provider's auth error.
 
 ## Nirmata LLM credentials (optional)
 

@@ -36,14 +36,25 @@ var agentConfigKeysReadByDefaultExecutor = map[string]struct{}{
 type AgentValidator struct{}
 
 func (v *AgentValidator) ValidateCreate(ctx context.Context, a *ottoflowv1alpha1.Agent) (admission.Warnings, error) {
-	return validateAgentConfig(a), nil
+	return validateAgentConfig(a), validateAgentExecutionMode(a)
 }
 func (v *AgentValidator) ValidateUpdate(ctx context.Context, oldA, a *ottoflowv1alpha1.Agent) (admission.Warnings, error) {
-	return validateAgentConfig(a), nil
+	return validateAgentConfig(a), validateAgentExecutionMode(a)
 }
 
-// validateAgentConfig warns about an unsupported modelProvider, spec.config keys no executor in this
-// build reads, and about malformed values for keys that are read.
+// validateAgentExecutionMode rejects executionMode sandbox, which no backend implements yet,
+// so an Agent that asks for isolation never runs without it.
+func validateAgentExecutionMode(a *ottoflowv1alpha1.Agent) error {
+	if a != nil && a.Spec.ExecutionMode == ottoflowv1alpha1.AgentExecutionModeSandbox {
+		return fmt.Errorf("spec.executionMode %q is not supported yet; use %q or remove the field",
+			ottoflowv1alpha1.AgentExecutionModeSandbox, ottoflowv1alpha1.AgentExecutionModeService)
+	}
+	return nil
+}
+
+// validateAgentConfig warns about an unsupported modelProvider, a non-empty spec.thinking on a
+// provider other than anthropic, spec.config keys no executor in this build reads, and about
+// malformed values for keys that are read.
 func validateAgentConfig(a *ottoflowv1alpha1.Agent) admission.Warnings {
 	if a == nil {
 		return nil
@@ -54,6 +65,10 @@ func validateAgentConfig(a *ottoflowv1alpha1.Agent) admission.Warnings {
 	if a.Spec.ModelProvider == "azure-openai" {
 		warnings = append(warnings, "spec.modelProvider azure-openai is not supported: "+
 			"the Azure OpenAI client in this build does not keep the model's tool calls and replies in the conversation history (single-turn prompts may still work)")
+	}
+	if a.Spec.Thinking.IsSet() && a.Spec.ModelProvider != "anthropic" {
+		warnings = append(warnings, fmt.Sprintf("spec.thinking is supported only for modelProvider anthropic: "+
+			"the agent run will FAIL for modelProvider %q", a.Spec.ModelProvider))
 	}
 
 	for k, val := range a.Spec.Config {
