@@ -522,15 +522,15 @@ type StepStatus struct {
 	// +optional
 	Error string `json:"error,omitempty"`
 
-	// RetryCount is the number of retry attempts made (0 = initial attempt, 1+ = retries)
+	// RetryCount is the number of retries started (0 = only the initial attempt ran)
 	// +optional
 	RetryCount int `json:"retryCount,omitempty"`
 
-	// LastRetryTime is the timestamp of last retry attempt
+	// LastRetryTime is when the last retry started
 	// +optional
 	LastRetryTime *metav1.Time `json:"lastRetryTime,omitempty"`
 
-	// NextRetryTime is the timestamp when next retry will be attempted (if step is retrying)
+	// NextRetryTime is when the next retry will start, while one is scheduled
 	// +optional
 	NextRetryTime *metav1.Time `json:"nextRetryTime,omitempty"`
 }

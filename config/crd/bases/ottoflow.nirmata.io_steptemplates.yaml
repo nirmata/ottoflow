@@ -557,12 +557,19 @@ spec:
                                 to match (regex)
                               type: string
                             errorType:
-                              description: ErrorType is the error type to retry on
-                                (e.g., "NetworkError", "TimeoutError", "TransientError")
+                              description: |-
+                                ErrorType is the error type to retry on: "NetworkError", "TimeoutError" or "TransientError"
+                                (timeouts, network errors, and Kubernetes 429/500/503/conflict responses).
+                              enum:
+                              - NetworkError
+                              - TimeoutError
+                              - TransientError
                               type: string
                             httpStatus:
-                              description: HTTPStatus is an array of HTTP status codes
-                                to retry on (e.g., [500, 502, 503, 504])
+                              description: |-
+                                HTTPStatus is an array of HTTP status codes to retry on (e.g., [500, 502, 503, 504]).
+                                Matches Kubernetes API status codes, or a code in the error text after "status", "HTTP" or
+                                "code", or followed by its reason phrase (e.g. "503 Service Unavailable").
                               items:
                                 type: integer
                               type: array
