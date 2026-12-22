@@ -320,10 +320,11 @@ agentExecutor:
       # Existing Secret with the agent-executor's client certificate (tls.crt, tls.key) and the
       # gateway's CA (ca.crt). The chart doesn't create it. Required when enabled.
       clientCertSecret: ""
-    # The image every sandbox runs, pinned by digest. Required when enabled.
+    # The image every sandbox runs, pinned by digest. The default repository is the release
+    # agent-executor-sandbox image, which has the /bin/sh the OpenShell supervisor needs.
     executorImage:
-      repository: ""
-      # sha256:<64 hex characters>
+      repository: ghcr.io/nirmata/ottoflow/agent-executor-sandbox
+      # sha256:<64 hex characters>. Required when enabled.
       digest: ""
     # Namespace-to-workspace mapping. An Agent in an unmapped namespace can't run in sandbox mode.
     workspaces:

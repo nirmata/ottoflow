@@ -164,6 +164,9 @@ func (e *DefaultAgentExecutor) ExecuteAgent(ctx context.Context, agentCRD *ottof
 // createLLMClient creates an LLM client based on the provider.
 func (e *DefaultAgentExecutor) createLLMClient(ctx context.Context, agentCRD *ottoflowv1alpha1.Agent) (gollm.Client, error) {
 	provider := agentCRD.Spec.ModelProvider
+	if provider == providerMock {
+		return newMockLLMClient()
+	}
 
 	providerID := e.mapProviderToID(provider)
 	if providerID == "" {
@@ -229,9 +232,12 @@ func (e *DefaultAgentExecutor) createLLMClient(ctx context.Context, agentCRD *ot
 	}
 
 	// Read after the endpoint checks: a refused endpoint never touches the key file.
-	apiKey, err := e.readLLMKeyFile(providerID)
-	if err != nil {
-		return nil, err
+	apiKey := llmAPIKeyFromContext(ctx)
+	var err error
+	if apiKey == "" {
+		if apiKey, err = e.readLLMKeyFile(providerID); err != nil {
+			return nil, err
+		}
 	}
 	if apiKey != "" {
 		opts = append(opts, gollm.WithAPIKey(apiKey))

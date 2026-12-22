@@ -81,7 +81,7 @@ var _ = Describe("RoutingAgentExecutor", func() {
 				},
 			}
 			_, _, err := router.ExecuteAgent(ctx, agentCRD, "prompt", nil, "default")
-			Expect(err).To(MatchError(ContainSubstring(`spec.executionMode "sandbox" is not supported yet`)))
+			Expect(err).To(MatchError(ContainSubstring(`spec.executionMode "sandbox" runs only through the agent-executor with sandbox mode on`)))
 			Expect(nirmataMock.GetCallCount() + defaultMock.GetCallCount()).To(Equal(0))
 		},
 		Entry("nirmata", "nirmata"),
