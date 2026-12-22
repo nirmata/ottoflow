@@ -394,11 +394,11 @@ type mockPrometheusQueryAPI struct {
 	err   error
 }
 
-func (m *mockPrometheusQueryAPI) Query(ctx context.Context, query string, ts time.Time, opts ...prometheusv1.Option) (model.Value, prometheusv1.Warnings, error) {
+func (m *mockPrometheusQueryAPI) Query(ctx context.Context, query string, ts time.Time, opts ...prometheusv1.Option) (model.Value, prometheusv1.Warnings, prometheusv1.Infos, error) {
 	if m.err != nil {
-		return nil, nil, m.err
+		return nil, nil, nil, m.err
 	}
-	return m.value, nil, nil
+	return m.value, nil, nil, nil
 }
 
 var _ = Describe("HTTPPrometheusClient", func() {
