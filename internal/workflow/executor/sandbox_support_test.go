@@ -53,7 +53,7 @@ func TestStandaloneExecHandlerUsesResolvedLLMAPIKey(t *testing.T) {
 	body, _ := json.Marshal(ResolvedExecRequest{
 		ExecRequest: ExecRequest{Prompt: "hi"},
 		Agent: &ottoflowv1alpha1.Agent{
-			ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "team-a"},
+			ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: sandboxTestNamespace},
 			Spec:       ottoflowv1alpha1.AgentSpec{ModelProvider: "anthropic"},
 		},
 		LLMAPIKey: "ph:llm",
@@ -112,8 +112,8 @@ extraEgressHosts:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ws, _ := c.Workspace("team-a"); ws != "ws-a" || !c.SameNameWorkspaces ||
-		!slices.Equal(c.Hosts("team-a"), []sandbox.Endpoint{{Host: "api.example.com", Port: 443, Access: sandbox.AccessReadOnly}}) {
+	if ws, _ := c.Workspace(sandboxTestNamespace); ws != "ws-a" || !c.SameNameWorkspaces ||
+		!slices.Equal(c.Hosts(sandboxTestNamespace), []sandbox.Endpoint{{Host: "api.example.com", Port: 443, Access: sandbox.AccessReadOnly}}) {
 		t.Errorf("config = %+v", c)
 	}
 
@@ -135,17 +135,17 @@ func TestExecClientSendsRunHeaders(t *testing.T) {
 	testExecURLBase = srv.URL
 	defer func() { testExecURLBase = "" }()
 
-	run := &ottoflowv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run-1", Namespace: "team-a"}}
+	run := &ottoflowv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run-1", Namespace: sandboxTestNamespace}}
 	k8sClient := fake.NewClientBuilder().WithScheme(buildExecTestScheme()).Build()
 	e, err := NewWorkflowExecutorWithAgentExecutor(k8sClient, nil, nil, nil, run, &execHTTPStub{}, false, 0, 5, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := e.executeAgentViaExecHTTP(withExecStep(context.Background(), "ask"), run, sandboxAgent("team-a"),
+	if _, _, _, err := e.executeAgentViaExecHTTP(withExecStep(context.Background(), "ask"), run, sandboxAgent(sandboxTestNamespace),
 		&ottoflowv1alpha1.StepAgentRef{Name: "helper"}, "hi", nil, "svc", "ottoflow"); err != nil {
 		t.Fatal(err)
 	}
-	if got.Get(HeaderWorkflowRunNamespace) != "team-a" || got.Get(HeaderWorkflowRunName) != "run-1" || got.Get(HeaderStep) != "ask" {
+	if got.Get(HeaderWorkflowRunNamespace) != sandboxTestNamespace || got.Get(HeaderWorkflowRunName) != "run-1" || got.Get(HeaderStep) != "ask" {
 		t.Errorf("headers = %v", got)
 	}
 }
