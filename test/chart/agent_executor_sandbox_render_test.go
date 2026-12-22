@@ -50,6 +50,7 @@ const sandboxOnValues = `agentExecutor:
 type sandboxRender struct {
 	pod       corev1.PodSpec
 	configMap *corev1.ConfigMap
+	output    string
 }
 
 func renderSandbox(t *testing.T, values string) (sandboxRender, error) {
@@ -65,7 +66,7 @@ func renderSandbox(t *testing.T, values string) (sandboxRender, error) {
 	if err != nil {
 		return sandboxRender{}, err
 	}
-	var r sandboxRender
+	r := sandboxRender{output: output}
 	for _, doc := range splitYAMLDocs(output) {
 		var d appsv1.Deployment
 		if yaml.Unmarshal([]byte(doc), &d) == nil && d.Kind == kindDeployment && d.Name == "ottoflow-agent-executor" {
@@ -91,6 +92,9 @@ func TestAgentExecutorSandbox_OffByDefault(t *testing.T) {
 	if r.configMap != nil {
 		t.Error("sandbox ConfigMap rendered by default")
 	}
+	if strings.Contains(r.output, "--agent-sandbox-enabled") {
+		t.Error("controller admits sandbox Agents by default")
+	}
 	for _, a := range r.pod.Containers[0].Args {
 		if strings.HasPrefix(a, "--sandbox-") {
 			t.Errorf("sandbox arg %q rendered by default", a)
@@ -107,6 +111,9 @@ func TestAgentExecutorSandbox_On(t *testing.T) {
 	r, err := renderSandbox(t, sandboxOnValues)
 	if err != nil {
 		t.Fatalf("helm template failed: %v", err)
+	}
+	if !strings.Contains(r.output, "- --agent-sandbox-enabled\n") {
+		t.Error("controller arg --agent-sandbox-enabled missing")
 	}
 	c := r.pod.Containers[0]
 	for _, want := range []string{
