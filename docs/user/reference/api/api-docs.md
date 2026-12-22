@@ -37,6 +37,23 @@ Agent defines a reusable AI agent configuration for workflow steps
 | `status` _[AgentStatus](#agentstatus)_ |  |  |  |
 
 
+#### AgentExecutionMode
+
+_Underlying type:_ _string_
+
+AgentExecutionMode is where an Agent runs.
+
+
+
+_Appears in:_
+- [AgentSpec](#agentspec)
+
+| Field | Description |
+| --- | --- |
+| `service` | AgentExecutionModeService runs the agent in the shared agent-executor Deployment.<br /> |
+| `sandbox` | AgentExecutionModeSandbox runs each agent execution in an isolated sandbox.<br /> |
+
+
 #### AgentPhase
 
 _Underlying type:_ _string_
@@ -74,6 +91,7 @@ _Appears in:_
 | `mcpTools` _string array_ | MCPTools is a list of MCP tools the agent can use<br />Each tool is specified as "server:tool" (e.g., "kubernetes-mcp:get-resource") |  | Optional: \{\} <br /> |
 | `outputExtraction` _[OutputExtraction](#outputextraction)_ | OutputExtraction defines how to extract outputs from agent responses |  | Optional: \{\} <br /> |
 | `thinking` _[AgentThinking](#agentthinking)_ | Thinking sets the thinking type and effort sent with each LLM request.<br />Supported only for modelProvider anthropic; on another provider a non-empty one fails the run. |  | Optional: \{\} <br /> |
+| `executionMode` _[AgentExecutionMode](#agentexecutionmode)_ | ExecutionMode selects where the agent runs.<br />service runs it in the shared agent-executor Deployment.<br />sandbox is reserved for running each execution in an isolated sandbox and is not<br />yet supported: admission rejects it, and the agent run fails. | service | Enum: [service sandbox] <br />Optional: \{\} <br /> |
 | `serviceAccount` _string_ | ServiceAccount is the Kubernetes service account to use for agent execution<br />Used for RBAC and authentication |  | Optional: \{\} <br /> |
 | `executorImage` _string_ | ExecutorImage is a custom container image for agent execution<br />If not specified, uses the default executor image (ghcr.io/nirmata/ottoflow/agent-executor:latest) |  | Optional: \{\} <br /> |
 | `serviceName` _string_ | ServiceName is the name of the AgentExecutor Service<br />If not specified, uses default: ottoflow-agent-executor |  | Optional: \{\} <br /> |
@@ -1171,7 +1189,7 @@ _Appears in:_
 | `name` _string_ | Name is the name of a specific resource (for single resource queries)<br />If omitted, performs a list query<br />Can be a CEL expression evaluated in workflow context |  | Optional: \{\} <br /> |
 | `labelSelector` _object (keys:string, values:string)_ | LabelSelector is a map of label key-value pairs for filtering list queries<br />Keys are label names, values are CEL expressions evaluated in workflow context<br />Only used when Name is omitted (list queries) |  | Optional: \{\} <br /> |
 | `fieldSelector` _string_ | FieldSelector filters list queries. It is always evaluated as a CEL expression in<br />workflow context and must yield a field selector string, so a literal selector has<br />to be quoted inside the expression: '"status.phase=Running"'. An unquoted<br />status.phase=Running is not valid CEL and fails at runtime.<br />Only used when Name is omitted (list queries) |  | Optional: \{\} <br /> |
-| `limit` _integer_ | Limit caps the number of resources returned for list queries.<br />Resources are fetched in pages of 500; collection stops once this many<br />items have been accumulated. When 0 (default) all pages are fetched.<br />Use this to bound memory usage when querying large clusters. |  | Minimum: 0 <br />Optional: \{\} <br /> |
+| `limit` _integer_ | Limit caps the number of resources returned for list queries.<br />Resources are fetched in pages of 500; collection stops once this many<br />items have been accumulated. When 0 (default) all pages are fetched.<br />Use this to bound memory usage when querying large clusters.<br />The limit is applied before outputs are evaluated, so items, and any filter over it in<br />outputs, see only the collected items; matches beyond the limit are dropped without an<br />error. Narrow the query with namespace, labelSelector or fieldSelector first, and set a<br />limit only when partial results are acceptable. |  | Minimum: 0 <br />Optional: \{\} <br /> |
 | `pageSize` _integer_ | PageSize controls how many resources are fetched per API call during list pagination.<br />Defaults to 500 when unset. Reduce this for resource-heavy types (large pod specs,<br />CRDs with large status fields) to keep individual API responses small and reduce<br />the chance of per-page timeouts on loaded API servers. |  | Maximum: 1000 <br />Minimum: 1 <br />Optional: \{\} <br /> |
 | `outputs` _object (keys:string, values:string)_ | Outputs defines the outputs to extract from the resource(s)<br />Keys are output names (written to variables), values are CEL expressions<br />For single resource queries: expressions reference "object", the fetched resource<br />  (e.g., "object.status.phase"). Note "resource" is the CEL macro namespace<br />  (resource.Get/resource.List) and does not support field selection.<br />For list queries: expressions reference "items" (the list) (e.g., "items.map(i, i.metadata.name)")<br />A step's own step-level outputs are evaluated after these and can reference them as<br />variables.<name>. On a name collision the step-level output wins. |  | Required: \{\} <br /> |
 

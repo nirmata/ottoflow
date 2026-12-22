@@ -1,0 +1,41 @@
+{{- if and .Values.agentExecutor.enabled .Values.agentExecutor.sandbox.enabled }}
+{{- $sb := .Values.agentExecutor.sandbox }}
+{{- if not $sb.openshell.endpoint }}{{ fail "agentExecutor.sandbox.openshell.endpoint is required when agentExecutor.sandbox.enabled is true" }}{{ end }}
+{{- if not $sb.openshell.clientCertSecret }}{{ fail "agentExecutor.sandbox.openshell.clientCertSecret is required when agentExecutor.sandbox.enabled is true" }}{{ end }}
+{{- if not $sb.executorImage.repository }}{{ fail "agentExecutor.sandbox.executorImage.repository is required when agentExecutor.sandbox.enabled is true" }}{{ end }}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" ($sb.executorImage.digest | default "")) }}{{ fail "agentExecutor.sandbox.executorImage.digest must be sha256:<64 hex characters>" }}{{ end }}
+{{- $max := $sb.maxConcurrentPerNamespace }}
+{{- if not (and (or (kindIs "float64" $max) (kindIs "int" $max) (kindIs "int64" $max)) (ge (float64 $max) 1.0)) }}{{ fail "agentExecutor.sandbox.maxConcurrentPerNamespace must be an integer of at least 1" }}{{ end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ottoflow.agentExecutor.fullname" . }}-sandbox
+  namespace: {{ include "ottoflow.namespace" . }}
+  labels:
+    {{- include "ottoflow.agentExecutor.labels.n4" . }}
+data:
+  namespaces.yaml: |
+    sameNameWorkspaces: {{ $sb.workspaces.sameName }}
+    workspaces:
+      {{- range $ns, $ws := $sb.workspaces.namespaces }}
+      {{- if not (and (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" (toString $ws)) (le (len (toString $ws)) 19) (not (contains "--" (toString $ws)))) }}{{ fail (printf "agentExecutor.sandbox.workspaces.namespaces.%s: workspace %q must be a DNS label of at most 19 characters with no \"--\"" $ns (toString $ws)) }}{{ end }}
+      {{ $ns | quote }}: {{ $ws | quote }}
+      {{- end }}
+    extraEgressHosts:
+      {{- range $ns, $hosts := $sb.extraEgressHosts }}
+      {{ $ns | quote }}:
+      {{- range $hosts }}
+      {{- $access := .access | default "read-only" }}
+      {{- if not (has $access (list "read-only" "read-write" "full")) }}{{ fail (printf "agentExecutor.sandbox.extraEgressHosts.%s: access %q must be read-only, read-write, or full" $ns $access) }}{{ end }}
+      {{- if not .host }}{{ fail (printf "agentExecutor.sandbox.extraEgressHosts.%s: every entry needs a host" $ns) }}{{ end }}
+      {{- $port := 443 }}
+      {{- if hasKey . "port" }}
+      {{- if not (and (or (kindIs "float64" .port) (kindIs "int" .port) (kindIs "int64" .port)) (ge (float64 .port) 1.0) (le (float64 .port) 65535.0)) }}{{ fail (printf "agentExecutor.sandbox.extraEgressHosts.%s: port for %s must be an integer from 1 to 65535" $ns .host) }}{{ end }}
+      {{- $port = int .port }}
+      {{- end }}
+      - host: {{ .host | quote }}
+        port: {{ $port }}
+        access: {{ $access }}
+      {{- end }}
+      {{- end }}
+{{- end }}

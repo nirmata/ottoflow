@@ -62,6 +62,8 @@ type RunnerConfig struct {
 	AgentExecutorCallerRole string // empty disables RBAC-based agent-executor auth
 	// RunnerConfigMapWriterRole is the ClusterRole bound per run namespace for runner ConfigMap writes; empty disables.
 	RunnerConfigMapWriterRole string
+	// RunnerAgentUserRole is the ClusterRole bound per run namespace so runners may use Agents there; empty disables.
+	RunnerAgentUserRole string
 	// AgentExecutorCASecret names the certificate manager's agent-executor CA Secret in
 	// AgentExecutorNamespace. Its certificate (tls.crt, never tls.key) is published as a
 	// ConfigMap of the same name in each namespace that runs a workflow with an agent step, and
@@ -312,9 +314,10 @@ func (r *WorkflowRunReconciler) reconcileJobExecution(ctx context.Context, req c
 	} else if sa := job.Spec.Template.Spec.ServiceAccountName; sa != "" && !workflowRunUsesExplicitRunnerServiceAccount(workflowRun) {
 		// Existing Job may predate the writer binding; log (and record the not-managed event) and fall
 		// through so Job supervision below still runs.
-		if err := r.ensureRunnerConfigMapWriter(ctx, workflowRun.Namespace, sa, ""); err != nil {
+		if err := r.ensureRunnerNamespaceBindings(ctx, workflowRun.Namespace, sa, ""); err != nil {
 			r.recordRunnerServiceAccountAccessFailure(workflowRun, sa, err)
-			logger.V(2).Info("failed to ensure runner ConfigMap writer RoleBinding", logging.KeyWorkflowRun, req.Name, logging.KeyNamespace, req.Namespace, "error", err.Error())
+			logger.V(2).Info("failed to ensure runner RoleBindings", logging.KeyWorkflowRun, req.Name,
+				logging.KeyNamespace, req.Namespace, "error", err.Error())
 		}
 	}
 
@@ -634,21 +637,52 @@ func (r *WorkflowRunReconciler) ensureRunnerAccess(ctx context.Context, workflow
 		}
 	}
 
-	return r.ensureRunnerConfigMapWriter(ctx, workflowRun.Namespace, serviceAccountName, serviceAccount.UID)
+	return r.ensureRunnerNamespaceBindings(ctx, workflowRun.Namespace, serviceAccountName, serviceAccount.UID)
 }
 
 func runnerConfigMapWriterBindingName(serviceAccountName string) string {
 	return "ottoflow-runner-configmap-writer-" + serviceAccountName
 }
 
+func runnerAgentUserBindingName(serviceAccountName string) string {
+	return "ottoflow-runner-agent-user-" + serviceAccountName
+}
+
+// ensureRunnerNamespaceBindings ensures the runner SA's RoleBindings in its own namespace.
+func (r *WorkflowRunReconciler) ensureRunnerNamespaceBindings(
+	ctx context.Context, namespace, serviceAccountName string, saUID types.UID,
+) error {
+	if err := r.ensureRunnerConfigMapWriter(ctx, namespace, serviceAccountName, saUID); err != nil {
+		return err
+	}
+	return r.ensureRunnerAgentUser(ctx, namespace, serviceAccountName, saUID)
+}
+
 // ensureRunnerConfigMapWriter binds the runner SA to the ConfigMap-write ClusterRole in its own namespace only.
 func (r *WorkflowRunReconciler) ensureRunnerConfigMapWriter(ctx context.Context, namespace, serviceAccountName string, saUID types.UID) error {
-	roleName := r.RunnerConfig.RunnerConfigMapWriterRole
+	return r.ensureRunnerRoleBinding(ctx, namespace, serviceAccountName, saUID, r.RunnerConfig.RunnerConfigMapWriterRole,
+		runnerConfigMapWriterBindingName(serviceAccountName), "ConfigMap writer RoleBinding")
+}
+
+// ensureRunnerAgentUser binds the runner SA to the agent-use ClusterRole in its own namespace only, so the
+// agent executor's check that the caller may use Agents in the Agent's namespace passes for same-namespace Agents.
+func (r *WorkflowRunReconciler) ensureRunnerAgentUser(
+	ctx context.Context, namespace, serviceAccountName string, saUID types.UID,
+) error {
+	return r.ensureRunnerRoleBinding(ctx, namespace, serviceAccountName, saUID, r.RunnerConfig.RunnerAgentUserRole,
+		runnerAgentUserBindingName(serviceAccountName), "agent user RoleBinding")
+}
+
+// ensureRunnerRoleBinding binds the runner SA to roleName with a RoleBinding in the SA's namespace, owned by the SA.
+// An empty roleName disables the binding.
+func (r *WorkflowRunReconciler) ensureRunnerRoleBinding(
+	ctx context.Context, namespace, serviceAccountName string, saUID types.UID, roleName, bindingName, kind string,
+) error {
 	if roleName == "" {
 		return nil
 	}
 	const partOfLabel = "app.kubernetes.io/part-of"
-	key := types.NamespacedName{Namespace: namespace, Name: runnerConfigMapWriterBindingName(serviceAccountName)}
+	key := types.NamespacedName{Namespace: namespace, Name: bindingName}
 	subjects := []rbacv1.Subject{{Kind: "ServiceAccount", Name: serviceAccountName, Namespace: namespace}}
 	roleRef := rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: roleName}
 	existing := &rbacv1.RoleBinding{}
@@ -668,7 +702,7 @@ func (r *WorkflowRunReconciler) ensureRunnerConfigMapWriter(ctx context.Context,
 			return nil
 		}
 	case !apierrors.IsNotFound(getErr):
-		return classifyRunnerAccessErr(getErr, "ConfigMap writer RoleBinding", key)
+		return classifyRunnerAccessErr(getErr, kind, key)
 	}
 
 	// Checked before any change below (subject repair, delete, create), so a refusal leaves the live binding in place.
@@ -688,11 +722,11 @@ func (r *WorkflowRunReconciler) ensureRunnerConfigMapWriter(ctx context.Context,
 	if getErr == nil {
 		if existing.RoleRef == roleRef && ownedBy(existing, saUID) {
 			existing.Subjects = subjects
-			return classifyRunnerAccessErr(r.Update(ctx, existing), "ConfigMap writer RoleBinding", key)
+			return classifyRunnerAccessErr(r.Update(ctx, existing), kind, key)
 		}
 		// Only a stale binding gets here (other RoleRef, or owned by a previous SA incarnation); RoleRef is immutable: recreate.
 		if err := r.Delete(ctx, existing, client.Preconditions{UID: &existing.UID}); client.IgnoreNotFound(err) != nil {
-			return classifyRunnerAccessErr(err, "ConfigMap writer RoleBinding", key)
+			return classifyRunnerAccessErr(err, kind, key)
 		}
 	}
 	rb := &rbacv1.RoleBinding{
@@ -707,7 +741,7 @@ func (r *WorkflowRunReconciler) ensureRunnerConfigMapWriter(ctx context.Context,
 		RoleRef:  roleRef,
 		Subjects: subjects,
 	}
-	return classifyRunnerAccessErr(r.Create(ctx, rb), "ConfigMap writer RoleBinding", key)
+	return classifyRunnerAccessErr(r.Create(ctx, rb), kind, key)
 }
 
 func ownedBy(rb *rbacv1.RoleBinding, uid types.UID) bool {
@@ -728,7 +762,7 @@ func classifyRunnerAccessErr(err error, kind string, key types.NamespacedName) e
 }
 
 // deleteRunnerBindingsFor removes OttoFlow's runner and caller ClusterRoleBindings and the
-// ConfigMap-writer RoleBinding for ns/sa.
+// ConfigMap-writer and agent user RoleBindings for ns/sa.
 // A binding is deleted only if it carries part-of=ottoflow and its single subject is exactly
 // that ServiceAccount (binding names truncate, so the name alone is not identity). Errors are
 // logged and not returned.
@@ -736,12 +770,19 @@ func (r *WorkflowRunReconciler) deleteRunnerBindingsFor(ctx context.Context, nam
 	for _, b := range []struct {
 		key types.NamespacedName
 		obj client.Object
+		// role is the ClusterRole flag that enables a RoleBinding; an empty flag skips it.
+		role string
 	}{
-		{types.NamespacedName{Name: workflowRunnerRoleBindingName(namespace, serviceAccountName)}, &rbacv1.ClusterRoleBinding{}},
-		{types.NamespacedName{Name: agentExecutorCallerRoleBindingName(namespace, serviceAccountName)}, &rbacv1.ClusterRoleBinding{}},
-		{types.NamespacedName{Namespace: namespace, Name: runnerConfigMapWriterBindingName(serviceAccountName)}, &rbacv1.RoleBinding{}},
+		{types.NamespacedName{Name: workflowRunnerRoleBindingName(namespace, serviceAccountName)},
+			&rbacv1.ClusterRoleBinding{}, ""},
+		{types.NamespacedName{Name: agentExecutorCallerRoleBindingName(namespace, serviceAccountName)},
+			&rbacv1.ClusterRoleBinding{}, ""},
+		{types.NamespacedName{Namespace: namespace, Name: runnerConfigMapWriterBindingName(serviceAccountName)},
+			&rbacv1.RoleBinding{}, r.RunnerConfig.RunnerConfigMapWriterRole},
+		{types.NamespacedName{Namespace: namespace, Name: runnerAgentUserBindingName(serviceAccountName)},
+			&rbacv1.RoleBinding{}, r.RunnerConfig.RunnerAgentUserRole},
 	} {
-		if _, isRB := b.obj.(*rbacv1.RoleBinding); isRB && r.RunnerConfig.RunnerConfigMapWriterRole == "" {
+		if _, isRB := b.obj.(*rbacv1.RoleBinding); isRB && b.role == "" {
 			continue
 		}
 		if err := r.Get(ctx, b.key, b.obj); err != nil {
