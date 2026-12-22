@@ -22,6 +22,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	utiljson "k8s.io/apimachinery/pkg/util/json"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 	metricsclientset "k8s.io/metrics/pkg/client/clientset/versioned"
@@ -309,6 +310,8 @@ func (e *WorkflowExecutor) newChildExecutor(childWorkflowRun *ottoflowv1alpha1.W
 	}
 	// Propagate setter-based fields so sub-workflows behave identically to the parent.
 	child.progressCallback = e.progressCallback
+	// CEL `run` names the WorkflowRun that exists in the API server, not the in-memory child.
+	child.celEvaluator.run = e.celEvaluator.run
 	// Share the parent's already-initialized HTTP client directly so child executors (forEach)
 	// reuse the same connection pool without re-initializing.
 	if c := e.execHTTPClient; c != nil {
@@ -999,7 +1002,7 @@ func (e *WorkflowExecutor) executeWorkflowReference(ctx context.Context, workflo
 		out = make(map[string]interface{})
 		for k, v := range childRun.Status.Outputs {
 			var val interface{}
-			if err := json.Unmarshal(v.Raw, &val); err == nil {
+			if err := utiljson.Unmarshal(v.Raw, &val); err == nil {
 				out[k] = val
 			}
 		}
@@ -1045,7 +1048,7 @@ func (e *WorkflowExecutor) evaluateWorkflowOutputs(ctx context.Context, workflow
 		if outputDef.Value != nil {
 			// Unmarshal JSON value to Go interface{}
 			var valueData interface{}
-			if err := json.Unmarshal(outputDef.Value.Raw, &valueData); err != nil {
+			if err := utiljson.Unmarshal(outputDef.Value.Raw, &valueData); err != nil {
 				fmt.Printf("Warning: failed to unmarshal workflow output '%s' value: %v\n", outputDef.Name, err)
 				continue
 			}
@@ -1180,7 +1183,9 @@ func (e *WorkflowExecutor) checkpointCleanup(ctx context.Context, workflow *otto
 		// redaction evaluateWorkflowOutputs applies only covers the copy marshaled to
 		// Status, not this map. See redactSensitiveContext for why every context-persisting
 		// write path (this one included) must redact its own copy.
-		redactedContext := redactSensitiveContext(e.contextManager.GetContext(), sensitiveOutputNames(workflow))
+		sensitiveNames := sensitiveOutputNames(workflow)
+		maps.Copy(sensitiveNames, e.stepTemplateSensitiveOutputNames(ctx, workflow, workflowRun))
+		redactedContext := redactSensitiveContext(e.contextManager.GetContext(), sensitiveNames)
 
 		snapshotName, err := e.checkpointManager.SaveAuditSnapshot(ctx, CheckpointSnapshot{
 			Version:        1,

@@ -8,6 +8,11 @@ that can be found in the LICENSE.md file.
 package executor
 
 import (
+	"context"
+
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/klog/v2"
+
 	ottoflowv1alpha1 "github.com/nirmata/ottoflow/api/v1alpha1"
 )
 
@@ -32,6 +37,46 @@ func sensitiveOutputNames(workflow *ottoflowv1alpha1.Workflow) map[string]bool {
 		collect(step.Outputs)
 		if step.ForEach != nil && step.ForEach.Step != nil {
 			collect(step.ForEach.Step.Outputs)
+		}
+	}
+	return names
+}
+
+// stepTemplateSensitiveOutputNames returns the names of the sensitive:true outputs declared by
+// the StepTemplates that the workflow's steps reference, directly or from a forEach. A template
+// is read from the cluster when its step runs, so it is not part of the Workflow and
+// sensitiveOutputNames cannot see it. It is resolved from the definition, not from the steps
+// that ran, so a run resumed from a checkpoint is covered too. A template that cannot be read
+// is logged and skipped.
+func (e *WorkflowExecutor) stepTemplateSensitiveOutputNames(ctx context.Context, workflow *ottoflowv1alpha1.Workflow, workflowRun *ottoflowv1alpha1.WorkflowRun) map[string]bool {
+	names := make(map[string]bool)
+	seen := make(map[types.NamespacedName]bool)
+	collect := func(name, namespace string) {
+		if namespace == "" {
+			namespace = workflowRun.Namespace
+		}
+		key := types.NamespacedName{Namespace: namespace, Name: name}
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		tpl := &ottoflowv1alpha1.StepTemplate{}
+		if err := e.controlClient.Get(ctx, key, tpl); err != nil {
+			klog.ErrorS(err, "audit snapshot: cannot read StepTemplate to find its sensitive outputs", "stepTemplate", key)
+			return
+		}
+		for _, o := range tpl.Spec.Step.Outputs {
+			if o.Sensitive {
+				names[o.Name] = true
+			}
+		}
+	}
+	for _, step := range workflow.Spec.Steps {
+		if ref := step.StepTemplateRef; ref != nil {
+			collect(ref.Name, ref.Namespace)
+		}
+		if step.ForEach != nil && step.ForEach.StepTemplateRef != nil {
+			collect(step.ForEach.StepTemplateRef.Name, step.ForEach.StepTemplateRef.Namespace)
 		}
 	}
 	return names
