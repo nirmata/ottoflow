@@ -35,6 +35,8 @@ import (
 
 const sandboxTestCaller = "system:serviceaccount:team-a:runner"
 
+const sandboxTestNamespace = "team-a"
+
 // fakeBackend records calls. Run blocks on block (if set) until the request context ends.
 type fakeBackend struct {
 	mu          sync.Mutex
@@ -170,7 +172,7 @@ func newSandboxFixture(t *testing.T, cfg *SandboxNamespaces, maxConcurrent int, 
 }
 
 func defaultNamespaces() *SandboxNamespaces {
-	return &SandboxNamespaces{Workspaces: map[string]string{"team-a": "ws-a"}}
+	return &SandboxNamespaces{Workspaces: map[string]string{sandboxTestNamespace: "ws-a"}}
 }
 
 func (f *sandboxFixture) call(ctx context.Context, ns string, header http.Header) *httptest.ResponseRecorder {
@@ -195,8 +197,8 @@ func execError(t *testing.T, w *httptest.ResponseRecorder) string {
 }
 
 func TestSandboxDispatchSuccess(t *testing.T) {
-	f := newSandboxFixture(t, defaultNamespaces(), 10, sandboxAgent("team-a"))
-	w := f.call(context.Background(), "team-a", nil)
+	f := newSandboxFixture(t, defaultNamespaces(), 10, sandboxAgent(sandboxTestNamespace))
+	w := f.call(context.Background(), sandboxTestNamespace, nil)
 
 	if w.Code != http.StatusOK || w.Body.String() != `{"content":"done"}` {
 		t.Fatalf("response = %d %s", w.Code, w.Body)
@@ -242,10 +244,10 @@ func TestSandboxDispatchRunFailureCleansUpWithoutResendOrFallback(t *testing.T) 
 		{name: "fails before ready", ready: false, wantStage: "sandbox of-test create"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newSandboxFixture(t, defaultNamespaces(), 10, sandboxAgent("team-a"))
+			f := newSandboxFixture(t, defaultNamespaces(), 10, sandboxAgent(sandboxTestNamespace))
 			f.backend.runErr = errors.New("connection reset")
 			f.backend.readyBefore = tc.ready
-			w := f.call(context.Background(), "team-a", nil)
+			w := f.call(context.Background(), sandboxTestNamespace, nil)
 
 			if w.Code != http.StatusInternalServerError || !strings.Contains(execError(t, w), tc.wantStage) {
 				t.Errorf("response = %d %s, want stage %q", w.Code, w.Body, tc.wantStage)
@@ -259,9 +261,9 @@ func TestSandboxDispatchRunFailureCleansUpWithoutResendOrFallback(t *testing.T) 
 }
 
 func TestSandboxDispatchPrepareFailureCleansUp(t *testing.T) {
-	f := newSandboxFixture(t, defaultNamespaces(), 10, sandboxAgent("team-a"))
+	f := newSandboxFixture(t, defaultNamespaces(), 10, sandboxAgent(sandboxTestNamespace))
 	f.backend.prepareErr = errors.New("import profile failed")
-	w := f.call(context.Background(), "team-a", nil)
+	w := f.call(context.Background(), sandboxTestNamespace, nil)
 
 	if w.Code != http.StatusInternalServerError || !strings.Contains(execError(t, w), "prepare") {
 		t.Errorf("response = %d %s", w.Code, w.Body)
@@ -272,12 +274,12 @@ func TestSandboxDispatchPrepareFailureCleansUp(t *testing.T) {
 }
 
 func TestSandboxDispatchCancelCleansUpOnFreshContext(t *testing.T) {
-	f := newSandboxFixture(t, defaultNamespaces(), 10, sandboxAgent("team-a"))
+	f := newSandboxFixture(t, defaultNamespaces(), 10, sandboxAgent(sandboxTestNamespace))
 	f.backend.block = make(chan struct{})
 	f.backend.runStarted = make(chan struct{}, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan *httptest.ResponseRecorder)
-	go func() { done <- f.call(ctx, "team-a", nil) }()
+	go func() { done <- f.call(ctx, sandboxTestNamespace, nil) }()
 	<-f.backend.runStarted
 	cancel()
 	<-done
@@ -291,10 +293,10 @@ func TestSandboxDispatchCancelCleansUpOnFreshContext(t *testing.T) {
 }
 
 func TestSandboxDispatchRefusesCallerNotAllowedInAgentNamespace(t *testing.T) {
-	f := newSandboxFixture(t, defaultNamespaces(), 10, sandboxAgent("team-a"))
+	f := newSandboxFixture(t, defaultNamespaces(), 10, sandboxAgent(sandboxTestNamespace))
 	f.sar.allowed = false
 	// Run headers name another namespace; they must not feed the check.
-	w := f.call(context.Background(), "team-a", http.Header{
+	w := f.call(context.Background(), sandboxTestNamespace, http.Header{
 		HeaderWorkflowRunNamespace: {"team-b"}, HeaderWorkflowRunName: {"run-1"}, HeaderStep: {"ask"},
 	})
 
@@ -307,7 +309,7 @@ func TestSandboxDispatchRefusesCallerNotAllowedInAgentNamespace(t *testing.T) {
 	ra := f.sar.reviews[0].Spec.ResourceAttributes
 	spec := f.sar.reviews[0].Spec
 	if spec.User != sandboxTestCaller || !slices.Contains(spec.Groups, "system:serviceaccounts:team-a") ||
-		ra.Namespace != "team-a" || ra.Verb != "use" || ra.Group != "ottoflow.nirmata.io" ||
+		ra.Namespace != sandboxTestNamespace || ra.Verb != "use" || ra.Group != "ottoflow.nirmata.io" ||
 		ra.Resource != "agents" || ra.Name != "helper" {
 		t.Errorf("SAR spec = %+v, attributes = %+v", spec, ra)
 	}
@@ -327,10 +329,10 @@ func TestSandboxDispatchRefusesUnmappedNamespace(t *testing.T) {
 func TestSandboxNamespacesWorkspace(t *testing.T) {
 	c := &SandboxNamespaces{
 		SameNameWorkspaces: true,
-		Workspaces:         map[string]string{"team-a": "ws-a", "a-very-long-namespace-name": "ws-long"},
+		Workspaces:         map[string]string{sandboxTestNamespace: "ws-a", "a-very-long-namespace-name": "ws-long"},
 	}
 	for ns, want := range map[string]string{
-		"team-a":                     "ws-a",    // explicit wins over same-name
+		sandboxTestNamespace:         "ws-a",    // explicit wins over same-name
 		"a-very-long-namespace-name": "ws-long", // explicit entry for an invalid name
 		"team-c":                     "team-c",
 		"exactly-19-chars-ok":        "exactly-19-chars-ok",
@@ -343,14 +345,14 @@ func TestSandboxNamespacesWorkspace(t *testing.T) {
 			t.Errorf("Workspace(%q) = %q, %v; want %q", ns, got, err, want)
 		}
 	}
-	explicitOnly := &SandboxNamespaces{Workspaces: map[string]string{"team-a": "ws-a"}}
+	explicitOnly := &SandboxNamespaces{Workspaces: map[string]string{sandboxTestNamespace: "ws-a"}}
 	if _, err := explicitOnly.Workspace("team-c"); err == nil {
 		t.Error("same-name rule applied while off")
 	}
 }
 
 func TestSandboxDispatchCredentialsAndHosts(t *testing.T) {
-	ns := "team-a"
+	ns := sandboxTestNamespace
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: ns},
 		Data: map[string][]byte{
@@ -450,7 +452,7 @@ func TestSandboxDispatchCredentialsAndHosts(t *testing.T) {
 }
 
 func TestSandboxDispatchOAuth2FailsClosed(t *testing.T) {
-	ns := "team-a"
+	ns := sandboxTestNamespace
 	a := sandboxAgent(ns)
 	a.Spec.MCPTools = []string{"oauth:t"}
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "oauth", Namespace: ns},
@@ -474,11 +476,11 @@ func TestSandboxDispatchOAuth2FailsClosed(t *testing.T) {
 }
 
 func TestSandboxDispatchPerRunTokens(t *testing.T) {
-	a := sandboxAgent("team-a")
+	a := sandboxAgent(sandboxTestNamespace)
 	a.Spec.ModelProvider = "nirmata"
 	f := newSandboxFixture(t, defaultNamespaces(), 10, a)
 	env, _ := json.Marshal(map[string]string{"NIRMATA_LLM_TOKEN": "run-token", "NIRMATA_URL": "https://llm.example.com"})
-	w := f.call(context.Background(), "team-a", http.Header{XLLMEnvHeader: {base64.StdEncoding.EncodeToString(env)}})
+	w := f.call(context.Background(), sandboxTestNamespace, http.Header{XLLMEnvHeader: {base64.StdEncoding.EncodeToString(env)}})
 	if w.Code != http.StatusOK {
 		t.Fatalf("response = %d %s", w.Code, w.Body)
 	}
@@ -518,16 +520,16 @@ func TestSandboxDispatchMockProviderNeedsNoCredentialOrEgress(t *testing.T) {
 }
 
 func TestSandboxDispatchTakesSlotBeforeSetup(t *testing.T) {
-	f := newSandboxFixture(t, defaultNamespaces(), 1, sandboxAgent("team-a"))
+	f := newSandboxFixture(t, defaultNamespaces(), 1, sandboxAgent(sandboxTestNamespace))
 	f.backend.block = make(chan struct{})
 	f.backend.runStarted = make(chan struct{}, 2)
 	first := make(chan *httptest.ResponseRecorder)
-	go func() { first <- f.call(context.Background(), "team-a", nil) }()
+	go func() { first <- f.call(context.Background(), sandboxTestNamespace, nil) }()
 	<-f.backend.runStarted
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	w := f.call(ctx, "team-a", nil)
+	w := f.call(ctx, sandboxTestNamespace, nil)
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(execError(t, w), "concurrency") {
 		t.Errorf("second call = %d %s", w.Code, w.Body)
 	}
@@ -544,7 +546,7 @@ func TestSandboxDispatchTakesSlotBeforeSetup(t *testing.T) {
 	}
 	// The slot is free again.
 	f.backend.block = nil
-	if w := f.call(context.Background(), "team-a", nil); w.Code != http.StatusOK {
+	if w := f.call(context.Background(), sandboxTestNamespace, nil); w.Code != http.StatusOK {
 		t.Errorf("third call = %d %s", w.Code, w.Body)
 	}
 }
@@ -561,18 +563,18 @@ func TestSupportedSandboxVersion(t *testing.T) {
 }
 
 func TestSandboxVersionRecheck(t *testing.T) {
-	f := newSandboxFixture(t, defaultNamespaces(), 10, sandboxAgent("team-a"))
+	f := newSandboxFixture(t, defaultNamespaces(), 10, sandboxAgent(sandboxTestNamespace))
 
 	f.versioner.version = "0.2.0"
 	f.dispatcher.CheckVersion(context.Background())
-	w := f.call(context.Background(), "team-a", nil)
+	w := f.call(context.Background(), sandboxTestNamespace, nil)
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(execError(t, w), "outside the supported range") {
 		t.Errorf("unsupported version: response = %d %s", w.Code, w.Body)
 	}
 
 	f.versioner.version, f.versioner.err = "", errors.New("unavailable")
 	f.dispatcher.CheckVersion(context.Background())
-	if w := f.call(context.Background(), "team-a", nil); w.Code != http.StatusServiceUnavailable {
+	if w := f.call(context.Background(), sandboxTestNamespace, nil); w.Code != http.StatusServiceUnavailable {
 		t.Errorf("unreachable backend: response = %d %s", w.Code, w.Body)
 	}
 	if len(f.backend.prepares) != 0 || f.service.calls != 0 {
@@ -581,7 +583,7 @@ func TestSandboxVersionRecheck(t *testing.T) {
 
 	f.versioner.version, f.versioner.err = "0.1.12", nil
 	f.dispatcher.CheckVersion(context.Background())
-	if w := f.call(context.Background(), "team-a", nil); w.Code != http.StatusOK {
+	if w := f.call(context.Background(), sandboxTestNamespace, nil); w.Code != http.StatusOK {
 		t.Errorf("supported version again: response = %d %s", w.Code, w.Body)
 	}
 }
@@ -594,13 +596,13 @@ func TestSandboxDispatcherStartsOff(t *testing.T) {
 }
 
 func TestSandboxVersionReadErrorKeepsSandboxModeOn(t *testing.T) {
-	f := newSandboxFixture(t, defaultNamespaces(), 10, sandboxAgent("team-a"))
+	f := newSandboxFixture(t, defaultNamespaces(), 10, sandboxAgent(sandboxTestNamespace))
 
 	f.versioner.version, f.versioner.err = "", errors.New("unavailable")
 	if !f.dispatcher.CheckVersion(context.Background()) {
 		t.Error("CheckVersion reports sandbox mode off after a failed read while on")
 	}
-	if w := f.call(context.Background(), "team-a", nil); w.Code != http.StatusOK {
+	if w := f.call(context.Background(), sandboxTestNamespace, nil); w.Code != http.StatusOK {
 		t.Errorf("after a failed version read: response = %d %s", w.Code, w.Body)
 	}
 }
@@ -685,10 +687,10 @@ func TestSandboxStartDoesNotBlockOnHungBackend(t *testing.T) {
 }
 
 func TestSandboxReaper(t *testing.T) {
-	cfg := &SandboxNamespaces{SameNameWorkspaces: true, Workspaces: map[string]string{"team-a": "ws-a"}}
+	cfg := &SandboxNamespaces{SameNameWorkspaces: true, Workspaces: map[string]string{sandboxTestNamespace: "ws-a"}}
 	other := sandboxAgent("team-c")
 	invalid := sandboxAgent("team--d")
-	f := newSandboxFixture(t, cfg, 10, sandboxAgent("team-a"), other, invalid)
+	f := newSandboxFixture(t, cfg, 10, sandboxAgent(sandboxTestNamespace), other, invalid)
 	orphanA := &sandbox.Handle{Workspace: "ws-a", Sandbox: "of-aaaa"}
 	orphanC := &sandbox.Handle{Workspace: "team-c", Providers: []string{"of-cccc-0"}}
 	f.backend.orphans = map[string][]*sandbox.Handle{"ws-a": {orphanA}, "team-c": {orphanC}}
@@ -705,7 +707,7 @@ func TestSandboxReaper(t *testing.T) {
 }
 
 func TestExecHandlerRefusesSandboxAgentWhileSandboxModeIsOff(t *testing.T) {
-	k8sClient := fake.NewClientBuilder().WithScheme(buildExecTestScheme()).WithObjects(sandboxAgent("team-a")).Build()
+	k8sClient := fake.NewClientBuilder().WithScheme(buildExecTestScheme()).WithObjects(sandboxAgent(sandboxTestNamespace)).Build()
 	service := &countingExecutor{}
 	h := NewExecHandler(NewOttoFlowAgentExecutorWithAgentExecutor(k8sClient, service), &fakeSAR{allowed: true})
 	w := httptest.NewRecorder()
