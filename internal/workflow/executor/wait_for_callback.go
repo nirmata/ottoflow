@@ -18,6 +18,7 @@ import (
 	"github.com/go-logr/logr"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/types"
+	utiljson "k8s.io/apimachinery/pkg/util/json"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/klog/v2"
@@ -63,7 +64,7 @@ func (e *WorkflowExecutor) executeWaitForCallback(ctx context.Context, workflowR
 		// Check if callback received (Outputs will be non-empty)
 		if len(cb.Outputs.Raw) > 0 {
 			outputs := make(map[string]interface{})
-			if err := json.Unmarshal(cb.Outputs.Raw, &outputs); err != nil {
+			if err := utiljson.Unmarshal(cb.Outputs.Raw, &outputs); err != nil {
 				return nil, fmt.Errorf("failed to parse callback outputs: %w", err)
 			}
 			logger.Info("Callback received, resuming step", "stepName", step.Name)

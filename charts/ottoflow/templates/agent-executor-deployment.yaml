@@ -73,7 +73,7 @@ spec:
         - --sandbox-openshell-tls-dir=/etc/ottoflow/openshell-tls
         - --sandbox-executor-image={{ .executorImage.repository }}@{{ .executorImage.digest }}
         - --sandbox-namespaces-config=/etc/ottoflow/sandbox/namespaces.yaml
-        - --sandbox-max-concurrent-per-namespace={{ .maxConcurrentPerNamespace }}
+        - --sandbox-max-concurrent-per-namespace={{ .maxConcurrentPerNamespace | int }}
         {{- end }}
         {{- end }}
         {{- range .Values.agentExecutor.args }}

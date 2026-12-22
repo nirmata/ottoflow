@@ -193,6 +193,13 @@ func TestAgentExecutorSandbox_RejectsInvalidValues(t *testing.T) {
 		"no repository":  {"repository: " + sandboxRepo, "repository: \"\"", "executorImage.repository is required"},
 		"tag not digest": {"digest: " + sandboxDigest, "digest: v1.0.0", "executorImage.digest must be"},
 		"bad access":     {"access: read-write", "access: write", "must be read-only, read-write, or full"},
+		"no host":        {"- host: api.example.com", "- port: 443", "every entry needs a host"},
+		"port not int":   {"port: 8443", "port: abc", "must be an integer from 1 to 65535"},
+		"port too big":   {"port: 8443", "port: 70000", "must be an integer from 1 to 65535"},
+		"port zero":      {"port: 8443", "port: 0", "must be an integer from 1 to 65535"},
+		"bad workspace":  {": team-a", ": team--a", "must be a DNS label"},
+		"long workspace": {": team-a", ": a-workspace-name-too-long", "must be a DNS label"},
+		"zero max":       {"maxConcurrentPerNamespace: 4", "maxConcurrentPerNamespace: 0", "integer of at least 1"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
