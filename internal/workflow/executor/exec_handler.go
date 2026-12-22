@@ -188,9 +188,12 @@ func (h *ExecHandler) authorizeAgentUse(ctx context.Context, namespace, agentNam
 	res, err := h.sar.Create(ctx, sar, metav1.CreateOptions{})
 	if err != nil {
 		klog.V(2).InfoS("SubjectAccessReview for agent use failed", "namespace", namespace, "agent", agentName, "error", err)
-		return http.StatusInternalServerError, fmt.Errorf("permission check failed: %w", err)
+		// 503, not 500: the agent did not run, so the client may retry.
+		return http.StatusServiceUnavailable, fmt.Errorf("permission check failed: %w", err)
 	}
 	if !res.Status.Allowed {
+		klog.Warningf("Caller %s denied: no %s on agents.%s/%s in namespace %s (SAR denied)",
+			caller.User, agentUseVerb, group, agentName, namespace)
 		return http.StatusForbidden, fmt.Errorf("%s may not use agents.%s %q in namespace %s: grant it %q on agents.%s "+
 			"in that namespace", caller.User, group, agentName, namespace, agentUseVerb, group)
 	}

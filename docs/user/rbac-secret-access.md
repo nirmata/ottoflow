@@ -306,7 +306,14 @@ Before it runs an `agentRef` step, the agent-executor checks that the runner may
 `agents.ottoflow.nirmata.io` in the Agent's namespace. The controller grants this only in the
 run's own namespace: it binds each runner ServiceAccount it manages to the `ottoflow-agent-user`
 ClusterRole with a RoleBinding there. When `agentRef.namespace` names another namespace, grant
-`use` on Agents in that namespace to the runner ServiceAccount, or the step fails with `403`:
+`use` on Agents in that namespace to the runner ServiceAccount, or the step fails with `403`.
+
+A `workflowRef` sub-workflow can also move an `agentRef` to another namespace. The sub-workflow
+runs in the same runner Job as a child run in the sub-workflow's namespace, and an `agentRef`
+without a `namespace` defaults to that namespace. A run in `team-a` whose sub-workflow lives in
+`shared` needs `use` on Agents in `shared`.
+
+Add a RoleBinding like this one in the Agent's namespace:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
