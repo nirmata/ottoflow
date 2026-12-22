@@ -229,9 +229,12 @@ func (e *DefaultAgentExecutor) createLLMClient(ctx context.Context, agentCRD *ot
 	}
 
 	// Read after the endpoint checks: a refused endpoint never touches the key file.
-	apiKey, err := e.readLLMKeyFile(providerID)
-	if err != nil {
-		return nil, err
+	apiKey := llmAPIKeyFromContext(ctx)
+	var err error
+	if apiKey == "" {
+		if apiKey, err = e.readLLMKeyFile(providerID); err != nil {
+			return nil, err
+		}
 	}
 	if apiKey != "" {
 		opts = append(opts, gollm.WithAPIKey(apiKey))

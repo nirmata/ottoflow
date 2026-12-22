@@ -71,8 +71,8 @@ type AgentSpec struct {
 
 	// ExecutionMode selects where the agent runs.
 	// service runs it in the shared agent-executor Deployment.
-	// sandbox is reserved for running each execution in an isolated sandbox and is not
-	// yet supported: admission rejects it, and the agent run fails.
+	// sandbox runs each execution in an isolated sandbox. It needs the agent-executor's
+	// sandbox mode; while that is off, admission rejects it and the agent run fails.
 	// +kubebuilder:validation:Enum=service;sandbox
 	// +kubebuilder:default=service
 	// +optional

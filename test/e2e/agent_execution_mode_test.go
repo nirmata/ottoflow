@@ -17,7 +17,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// Sandbox mode has no backend yet, so the webhook must refuse an Agent that asks for it,
+// While sandbox mode is off, the webhook must refuse an Agent that asks for it,
 // and Agents with executionMode service or unset must still run their steps.
 var _ = Describe("Agent executionMode", func() {
 
@@ -42,7 +42,7 @@ spec:
 `, ns))
 		Expect(err).To(HaveOccurred(), "the webhook admitted an Agent with executionMode sandbox")
 		// The error text embeds the manifest, so match the validator's own message.
-		Expect(err.Error()).To(ContainSubstring(`is not supported yet; use "service" or remove the field`))
+		Expect(err.Error()).To(ContainSubstring(`spec.executionMode "sandbox" is off in this installation`))
 
 		By("running a workflow with a service Agent and an unset Agent")
 		// The Agents have no LLM credentials on purpose: an HTTP-level error from the
