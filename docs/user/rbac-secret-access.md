@@ -89,7 +89,7 @@ namespace; for the well-known LLM credentials Secret, the run's namespace unless
 | Runner Secret volume copy (`spec.execution.job.volumes` referencing a Secret) | The referenced Secret | If the Secret already lives in the run namespace, only `secrets get` there is needed. If it lives in a **different** namespace, the controller also has to `create` a copy in the run namespace — see the cross-namespace note below. Either way, denial fails the WorkflowRun **Failed** with an actionable message naming what to grant. |
 | Cron trigger `inputValuesFrom` | The Secret backing each cron input | The scheduled fire logs an actionable error and does not create the run for that tick; the schedule keeps ticking. |
 | Webhook trigger HMAC verification | The HMAC signing-key Secret | Every delivery returns `401 Unauthorized`. |
-| An `agentRef` step's MCP tool credentials (the MCPServers named in the Agent's `mcpTools`) | The referenced auth Secret, read by the agent-executor | The step fails when it tries to use the credential. |
+| An `agentRef` step's MCP tool credentials (the MCPServers named in the Agent's `mcpTools`) | The referenced auth Secret, read by the agent-executor | The step fails when it tries to use the credential. The Secret must also be in the run's namespace or an allowlisted one: see [MCP tool credentials in another namespace](#mcp-tool-credentials-in-another-namespace). |
 
 The following do not break by default and need **no grant**: the controller mounts the Secret into the runner Job as a native volume that the
 kubelet reads, so the Secret must live in the WorkflowRun's own namespace (a cross-namespace reference is
@@ -98,6 +98,36 @@ always rejected, whatever `--secret-ref-allowed-namespaces` says).
 - the auth and env Secrets of an MCPServer that a step calls directly (`mcpToolCall`)
 - a step's `externalAgentRef` CA and auth Secrets
 - a WorkflowRun's `clusterRef.kubeConfigSecretRef`
+
+### MCP tool credentials in another namespace
+
+The Secrets an `agentRef` step's MCPServers read (`spec.auth.secretRef`,
+`spec.auth.oauth2.clientCredentialsRef`, `spec.auth.oauth2.clientSecretRef`, and
+`spec.env[].valueFrom.secretKeyRef`, which always resolves in the MCPServer's namespace) must be in
+the WorkflowRun's namespace or in a namespace listed in `--secret-ref-allowed-namespaces`. Two
+components apply this rule:
+
+- The controller, when the run starts: it fails the run with a message that names the reference.
+- The agent-executor, each time it reads one of these Secrets: it takes the caller's namespace from
+  the authenticated ServiceAccount (a runner's ServiceAccount is in its run's namespace) and refuses
+  the read, failing the step with a message that names the MCPServer, the Secret and the flag.
+
+Each component has its own copy of the list, so give both the same value:
+
+```yaml
+controller:
+  args:
+    - --leader-elect
+    - --secret-ref-allowed-namespaces=shared-mcp-credentials
+agentExecutor:
+  args:
+    - --secret-ref-allowed-namespaces=shared-mcp-credentials
+```
+
+The agent-executor also needs `get` on the Secret there (`rbac.secretAccess.agentExecutor`, see
+[The Helm shortcut](#the-helm-shortcut)). The admission webhook warns when an MCPServer names a
+Secret in another namespace that is not in the controller's list. See the
+[upgrade note](upgrades/agent-executor-secret-ref-namespaces.md).
 
 ### The remediation Role
 

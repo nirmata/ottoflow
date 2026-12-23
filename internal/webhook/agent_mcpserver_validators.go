@@ -105,14 +105,54 @@ func (v *AgentValidator) ValidateDelete(ctx context.Context, a *ottoflowv1alpha1
 	return nil, nil
 }
 
-// MCPServerValidator validates MCPServer resources (placeholder for future rules).
-type MCPServerValidator struct{}
+// MCPServerValidator validates MCPServer resources.
+type MCPServerValidator struct {
+	// SecretRefAllowedNamespaces is the controller's --secret-ref-allowed-namespaces.
+	SecretRefAllowedNamespaces map[string]struct{}
+}
 
 func (v *MCPServerValidator) ValidateCreate(ctx context.Context, m *ottoflowv1alpha1.MCPServer) (admission.Warnings, error) {
-	return nil, nil
+	return v.secretRefWarnings(m), nil
 }
 func (v *MCPServerValidator) ValidateUpdate(ctx context.Context, oldM, m *ottoflowv1alpha1.MCPServer) (admission.Warnings, error) {
-	return nil, nil
+	return v.secretRefWarnings(m), nil
+}
+
+// secretRefWarnings warns about an auth Secret reference to another namespace that is not in
+// --secret-ref-allowed-namespaces. The controller (at run start) and the agent-executor (where it
+// reads the Secret) allow a Secret only in the run's namespace or an allowlisted one, so such a
+// reference works only for a run in the Secret's namespace. That case is valid, so this warns
+// and never rejects.
+func (v *MCPServerValidator) secretRefWarnings(m *ottoflowv1alpha1.MCPServer) admission.Warnings {
+	if m == nil || m.Spec.Auth == nil {
+		return nil
+	}
+	type ref struct{ field, namespace string }
+	var refs []ref
+	if r := m.Spec.Auth.SecretRef; r != nil {
+		refs = append(refs, ref{"spec.auth.secretRef", r.Namespace})
+	}
+	if o := m.Spec.Auth.OAuth2; o != nil {
+		if r := o.ClientCredentialsRef; r != nil {
+			refs = append(refs, ref{"spec.auth.oauth2.clientCredentialsRef", r.Namespace})
+		}
+		if r := o.ClientSecretRef; r != nil {
+			refs = append(refs, ref{"spec.auth.oauth2.clientSecretRef", r.Namespace})
+		}
+	}
+	var warnings admission.Warnings
+	for _, r := range refs {
+		if r.namespace == "" || r.namespace == m.Namespace {
+			continue
+		}
+		if _, ok := v.SecretRefAllowedNamespaces[r.namespace]; ok {
+			continue
+		}
+		warnings = append(warnings, fmt.Sprintf("%s.namespace %q is not this MCPServer's namespace and is not in "+
+			"--secret-ref-allowed-namespaces: an agentRef step can use this Secret only from a WorkflowRun in namespace %q",
+			r.field, r.namespace, r.namespace))
+	}
+	return warnings
 }
 func (v *MCPServerValidator) ValidateDelete(ctx context.Context, m *ottoflowv1alpha1.MCPServer) (admission.Warnings, error) {
 	return nil, nil
