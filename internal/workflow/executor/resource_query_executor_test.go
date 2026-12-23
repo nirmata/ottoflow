@@ -360,3 +360,40 @@ var _ = Describe("ResourceQuery step-level outputs", func() {
 		Expect(vars).To(HaveKeyWithValue("doubled", int64(2)))
 	})
 })
+
+var _ = Describe("ResourceQuery output name collision", func() {
+	It("prefers the step-level value after reading the query output", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		utilruntime.Must(ottoflowv1alpha1.AddToScheme(scheme))
+		utilruntime.Must(clientgoscheme.AddToScheme(scheme))
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p1", Namespace: "default"}}
+		k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod).Build()
+		workflowRun := &ottoflowv1alpha1.WorkflowRun{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-run", Namespace: "default"},
+			Spec:       ottoflowv1alpha1.WorkflowRunSpec{WorkflowRef: ottoflowv1alpha1.WorkflowRef{Name: "test-wf"}},
+		}
+		exec, err := NewWorkflowExecutorWithAgentExecutor(
+			k8sClient, nil, nil, nil, workflowRun, agent.NewMockAgentExecutor(), false, 0, 5, nil)
+		Expect(err).NotTo(HaveOccurred())
+		step := ottoflowv1alpha1.Step{
+			Name: "query",
+			ResourceQuery: &ottoflowv1alpha1.StepResourceQuery{
+				APIVersion: "v1", Resource: "Pod", Namespace: `"default"`,
+				Outputs: map[string]string{"count": "size(items)"},
+			},
+			Outputs: []ottoflowv1alpha1.Output{{Name: "count", Expression: "variables.count * 2"}},
+		}
+		workflow := &ottoflowv1alpha1.Workflow{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-wf", Namespace: "default"},
+			Spec:       ottoflowv1alpha1.WorkflowSpec{Steps: []ottoflowv1alpha1.Step{step}},
+		}
+		Expect(exec.contextManager.InitializeContext(ctx, workflow, workflowRun.Spec.InputValues)).To(Succeed())
+		outputs, err := exec.executeResourceQuery(ctx, workflowRun, step)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outputs).To(HaveKeyWithValue("count", int64(2)))
+		contextData, err := exec.GetContextManager().ReadContext(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(contextData["variables"].(map[string]interface{})).To(HaveKeyWithValue("count", int64(2)))
+	})
+})
