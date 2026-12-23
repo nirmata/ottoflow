@@ -41,4 +41,8 @@ type ResolvedExecRequest struct {
 	ExecRequest
 	Agent      *ottoflowv1alpha1.Agent     `json:"agent"`
 	MCPServers map[string]mcp.ClientConfig `json:"mcpServers,omitempty"`
+	// LLMAPIKey is the API key the LLM client uses instead of the executor's key file.
+	LLMAPIKey string `json:"llmApiKey,omitempty"`
+	// LLMEnv takes the place of the X-LLM-Env header, which the sandbox request doesn't carry.
+	LLMEnv map[string]string `json:"llmEnv,omitempty"`
 }

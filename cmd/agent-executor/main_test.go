@@ -169,3 +169,13 @@ func TestCreateStandaloneServer(t *testing.T) {
 		t.Errorf("GET %s = %d, want 200", healthzPath, rr.Code)
 	}
 }
+
+func TestStandaloneCommandPassesMockLLMFlag(t *testing.T) {
+	if got := strings.Join(standaloneCommand(false), " "); got != sandboxExecutorPath+" --standalone" {
+		t.Errorf("standaloneCommand(false) = %q", got)
+	}
+	want := sandboxExecutorPath + " --standalone --enable-mock-llm"
+	if got := strings.Join(standaloneCommand(true), " "); got != want {
+		t.Errorf("standaloneCommand(true) = %q, want %q", got, want)
+	}
+}
