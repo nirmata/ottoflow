@@ -231,9 +231,10 @@ func leftoverSandboxObjects(ctx context.Context, c osv1.ClientInterface) ([]stri
 }
 
 // readSandboxEnv waits for a ready sandbox the gateway created and returns the environment a
-// process started in it sees, which is where OpenShell puts credential placeholders. It returns
-// "" if ctx ends first.
-func readSandboxEnv(ctx context.Context, c osv1.ClientInterface) string {
+// process started in it sees, which is where OpenShell puts credential placeholders, followed by
+// stdioMCPMarkerFile if it exists. It waits until the output also holds want, and returns "" if
+// ctx ends first.
+func readSandboxEnv(ctx context.Context, c osv1.ClientInterface, want string) string {
 	ws := openshellWorkspace()
 	for ctx.Err() == nil {
 		sandboxes, _ := c.Sandboxes().ListAll(ctx, ws)
@@ -241,7 +242,8 @@ func readSandboxEnv(ctx context.Context, c osv1.ClientInterface) string {
 			if !strings.HasPrefix(sb.Name, sandboxNamePrefix) || sb.Status.Phase != osv1.SandboxReady {
 				continue
 			}
-			stream, err := c.Exec().Stream(ctx, ws, sb.Name, []string{"/bin/sh", "-c", "env"})
+			cmd := "env; cat " + stdioMCPMarkerFile + " 2>/dev/null"
+			stream, err := c.Exec().Stream(ctx, ws, sb.Name, []string{"/bin/sh", "-c", cmd})
 			if err != nil {
 				continue
 			}
@@ -256,7 +258,7 @@ func readSandboxEnv(ctx context.Context, c osv1.ClientInterface) string {
 				}
 			}
 			_ = stream.Close()
-			if strings.Contains(out.String(), "OF_CRED_") {
+			if strings.Contains(out.String(), "OF_CRED_") && strings.Contains(out.String(), want) {
 				return out.String()
 			}
 		}
@@ -381,11 +383,12 @@ func sandboxExecCaller(ns string) func(g Gomega, agentName, prompt string) sandb
 
 // callInSandbox calls a sandbox Agent and reads its sandbox's environment while the call runs,
 // since the sandbox lives only for the call; a call whose sandbox the reader missed is repeated.
-// check runs on every result.
+// The reader waits for want in the sandbox's output, as readSandboxEnv does. check runs on every
+// result.
 func callInSandbox(
 	osc osv1.ClientInterface,
 	call func(g Gomega, agentName, prompt string) sandboxExecResult,
-	agentName, prompt string,
+	agentName, prompt, want string,
 	check func(g Gomega, res sandboxExecResult),
 ) (sandboxExecResult, string) {
 	GinkgoHelper()
@@ -395,7 +398,7 @@ func callInSandbox(
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		envCh := make(chan string, 1)
-		go func() { envCh <- readSandboxEnv(ctx, osc) }()
+		go func() { envCh <- readSandboxEnv(ctx, osc, want) }()
 		res = call(g, agentName, prompt)
 		cancel()
 		env = <-envCh
@@ -409,17 +412,19 @@ func callInSandbox(
 // credential variables, each a placeholder.
 func expectOnlyPlaceholders(env string, wantCreds int, secrets ...string) {
 	GinkgoHelper()
-	for _, s := range secrets {
-		Expect(env).NotTo(ContainSubstring(s), "a real credential is in the sandbox environment")
+	// Plain boolean checks, so a failure never prints the environment or a secret.
+	for i, s := range secrets {
+		Expect(strings.Contains(env, s)).To(BeFalse(), "a real credential (secret %d) is in the sandbox environment", i)
 	}
 	creds := 0
 	for _, line := range strings.Split(env, "\n") {
 		if name, value, ok := strings.Cut(line, "="); ok && strings.HasPrefix(name, "OF_CRED_") {
 			creds++
-			Expect(value).To(HavePrefix(sandboxPlaceholder), "credential %s in the sandbox is not a placeholder", name)
+			Expect(strings.HasPrefix(value, sandboxPlaceholder)).To(BeTrue(),
+				"credential %s in the sandbox is not a placeholder", name)
 		}
 	}
-	Expect(creds).To(Equal(wantCreds), "want %d credentials in the sandbox:\n%s", wantCreds, env)
+	Expect(creds).To(Equal(wantCreds), "want %d credentials in the sandbox", wantCreds)
 }
 
 // expectNoLeftovers waits until the workspace holds no prefixed sandbox, provider, or profile.
@@ -485,9 +490,10 @@ spec:
 `, ns, name, image))
 }
 
-// stdioMCPScript is a stdio MCP server in POSIX shell builtins, so it runs in any sandbox image:
-// the supervisor needs /bin/sh to start the executor. It answers initialize with the client's
-// protocol version and lists one tool.
+// stdioMCPScript is a stdio MCP server in POSIX shell that needs only sh and sleep, so it runs in
+// any sandbox image: the supervisor needs /bin/sh to start the executor. It answers initialize with the client's
+// protocol version and lists one tool. When it lists, it writes stdioMCPMarker to
+// stdioMCPMarkerFile and waits, so the sandbox reader sees the marker before the call ends.
 const stdioMCPScript = `while IFS= read -r line; do
   case "$line" in *'"id":'*) ;; *) continue ;; esac
   id=${line#*'"id":'}; id=${id%%[,\}]*}
@@ -496,10 +502,16 @@ const stdioMCPScript = `while IFS= read -r line; do
       v=${line#*'"protocolVersion":"'}; v=${v%%'"'*}
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"%s","capabilities":{"tools":{}},"serverInfo":{"name":"sh","version":"0.0.1"}}}\n' "$id" "$v" ;;
     *'"method":"tools/list"'*)
+      echo ` + stdioMCPMarker + ` > ` + stdioMCPMarkerFile + `; sleep 2
       printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
     *) printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
   esac
 done`
+
+const (
+	stdioMCPMarker     = "OTTOFLOW_E2E_STDIO_MCP_LISTED"
+	stdioMCPMarkerFile = "/tmp/ottoflow-e2e-stdio-mcp"
+)
 
 // e2eOpenAIKeyEnv names the variable that holds an OpenAI API key for the real-provider case.
 const e2eOpenAIKeyEnv = "E2E_OPENAI_API_KEY"
@@ -615,7 +627,7 @@ spec:
 		Expect(service.OutputTokens).To(BeNumerically(">", 0))
 
 		osc := openshellClient()
-		_, sandboxEnv := callInSandbox(osc, call, "sandbox-agent", prompt, func(g Gomega, res sandboxExecResult) {
+		_, sandboxEnv := callInSandbox(osc, call, "sandbox-agent", prompt, "", func(g Gomega, res sandboxExecResult) {
 			g.Expect(res).To(Equal(service), "the sandbox call's content or token usage differs")
 		})
 
@@ -689,7 +701,7 @@ spec:
 		By("calling the Agent, which lists every server's tools before it answers")
 		osc := openshellClient()
 		_, env := callInSandbox(osc, sandboxExecCaller(ns), "sandbox-auth-agent", "List your tools.",
-			func(g Gomega, res sandboxExecResult) { g.Expect(res.Content).To(HavePrefix("mock response ")) })
+			stdioMCPMarker, func(g Gomega, res sandboxExecResult) { g.Expect(res.Content).To(HavePrefix("mock response ")) })
 
 		By("checking that the real credentials reached the servers")
 		for _, d := range []string{"mcp-apikey", "mcp-basic"} {
@@ -700,6 +712,7 @@ spec:
 		logs, err := kubectl("logs", "deploy/mcp-open", "-n", ns)
 		Expect(err).NotTo(HaveOccurred(), logs)
 		Expect(logs).To(ContainSubstring("served POST /mcp"))
+		Expect(strings.Contains(env, stdioMCPMarker)).To(BeTrue(), "the stdio MCP server listed no tools in the sandbox")
 
 		By("checking that the sandbox held only placeholders for the apiKey and basic credentials")
 		expectOnlyPlaceholders(env, 2, apiKey, password, strings.TrimPrefix(basic, "Basic "))
@@ -728,7 +741,7 @@ spec:
 `, ns))
 
 		osc := openshellClient()
-		_, env := callInSandbox(osc, sandboxExecCaller(ns), "sandbox-openai-agent", "Say hello.",
+		_, env := callInSandbox(osc, sandboxExecCaller(ns), "sandbox-openai-agent", "Say hello.", "",
 			func(g Gomega, res sandboxExecResult) {
 				g.Expect(res.Content).NotTo(BeEmpty())
 				g.Expect(res.InputTokens).To(BeNumerically(">", 0))
