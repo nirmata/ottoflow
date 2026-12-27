@@ -50,3 +50,110 @@ func TestValidateStepDependencies_LiteralsAndStructuredValues(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateStepDependencies_ForEachStepTemplateRefArguments(t *testing.T) {
+	first := ottoflowv1alpha1.Step{
+		Name:    "first",
+		Outputs: []ottoflowv1alpha1.Output{{Name: "podNames", Expression: `["pod-a"]`}},
+	}
+	cases := []struct {
+		name      string
+		dependsOn []string
+		argExpr   string
+		wantErr   bool
+	}{
+		{
+			name:    "steps ref without dependsOn fails",
+			argExpr: "steps.first.outputs",
+			wantErr: true,
+		},
+		{
+			name:    "variables ref from producing step without dependsOn fails",
+			argExpr: "variables.podNames",
+			wantErr: true,
+		},
+		{
+			name:      "steps ref with dependsOn passes",
+			dependsOn: []string{"first"},
+			argExpr:   "steps.first.outputs",
+		},
+		{
+			name:      "variables ref with dependsOn passes",
+			dependsOn: []string{"first"},
+			argExpr:   "variables.podNames",
+		},
+		{
+			name:    "string literal is not flagged",
+			argExpr: `'steps.first.outputs'`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := &ottoflowv1alpha1.WorkflowSpec{
+				Steps: []ottoflowv1alpha1.Step{
+					first,
+					{
+						Name:      "loop",
+						DependsOn: tc.dependsOn,
+						ForEach: &ottoflowv1alpha1.StepForEach{
+							Items: `["a"]`,
+							StepTemplateRef: &ottoflowv1alpha1.StepForEachTemplateRef{
+								Name:      "tpl",
+								Arguments: map[string]string{"arg": tc.argExpr},
+							},
+						},
+					},
+				},
+			}
+			err := ValidateStepDependencies(spec)
+			if (err != nil) != tc.wantErr {
+				t.Errorf("ValidateStepDependencies() err = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateInputRefs_ForEachStepTemplateRefArguments(t *testing.T) {
+	cases := []struct {
+		name    string
+		argExpr string
+		wantErr bool
+	}{
+		{
+			name:    "undeclared input fails",
+			argExpr: "inputs.missing",
+			wantErr: true,
+		},
+		{
+			name:    "declared input passes",
+			argExpr: "inputs.targetNs",
+		},
+		{
+			name:    "string literal is not flagged",
+			argExpr: `'inputs.missing'`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := &ottoflowv1alpha1.WorkflowSpec{
+				Inputs: []ottoflowv1alpha1.Input{{Name: "targetNs"}},
+				Steps: []ottoflowv1alpha1.Step{
+					{
+						Name: "loop",
+						ForEach: &ottoflowv1alpha1.StepForEach{
+							Items: `["a"]`,
+							StepTemplateRef: &ottoflowv1alpha1.StepForEachTemplateRef{
+								Name:      "tpl",
+								Arguments: map[string]string{"ns": tc.argExpr},
+							},
+						},
+					},
+				},
+			}
+			err := ValidateInputRefs(spec)
+			if (err != nil) != tc.wantErr {
+				t.Errorf("ValidateInputRefs() err = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}

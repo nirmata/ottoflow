@@ -369,6 +369,13 @@ func collectCELStringsFromStep(step *ottoflowv1alpha1.Step) []string {
 		if step.ForEach.Items != "" {
 			out = append(out, step.ForEach.Items)
 		}
+		if step.ForEach.StepTemplateRef != nil {
+			for _, v := range step.ForEach.StepTemplateRef.Arguments {
+				if v != "" {
+					out = append(out, v)
+				}
+			}
+		}
 	}
 	if step.ExternalAgentRef != nil && step.ExternalAgentRef.Prompt != "" {
 		out = append(out, step.ExternalAgentRef.Prompt)
