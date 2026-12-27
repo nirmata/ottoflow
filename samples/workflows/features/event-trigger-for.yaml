@@ -1,0 +1,41 @@
+# Event trigger with `for`: run only for Pods that have been in CrashLoopBackOff
+# continuously for at least 5 minutes. See docs/user/tasks/triggers.md.
+apiVersion: ottoflow.nirmata.io/v1alpha1
+kind: Workflow
+metadata:
+  name: crashloop-5m
+  namespace: default
+spec:
+  run:
+    maxConcurrentRuns: 3
+  inputs:
+    - name: namespace
+    - name: workload
+  triggers:
+    - event:
+        resources:
+          - apiVersion: v1
+            kind: Pod
+            namespace: default
+        operations:
+          - UPDATE
+        celFilter: >-
+          object.status.containerStatuses.exists(c,
+            has(c.state.waiting) && c.state.waiting.reason == "CrashLoopBackOff")
+        for: 5m
+        inputMapping:
+          namespace: "object.metadata.namespace"
+          workload: "object.metadata.name"
+        dedupKey: "object.metadata.uid"
+        dedupWindow: 1h
+  steps:
+    - name: report
+      expressions:
+        - name: msg
+          expression: '"Pod " + inputs.namespace + "/" + inputs.workload + " has been crash-looping for 5m"'
+      outputs:
+        - name: message
+          expression: 'expressions.msg'
+  outputs:
+    - name: message
+      expression: 'variables.message'

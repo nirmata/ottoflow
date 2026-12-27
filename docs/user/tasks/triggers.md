@@ -258,6 +258,51 @@ celFilter: 'object.status.conditions.exists(c, c.type == "Ready" && c.status == 
 
 If the `celFilter` expression fails to compile or evaluate, the event is dropped and a debug-level message is logged (visible at controller verbosity ≥1).
 
+### Waiting for a condition to hold with `for`
+
+`celFilter` checks one event at a time. To fire only when a condition has held **continuously** for some duration, add `for` (any positive duration, e.g. `30s`, `5m`, `2h`). It works like the `for` clause of a Prometheus alerting rule:
+
+1. The first event whose object passes `celFilter` starts a clock for that object.
+2. Later matching events for the object don't reset the clock.
+3. An event that fails `celFilter`, or the object being deleted, cancels the clock; the next match starts a fresh one.
+4. When the clock expires, OttoFlow re-reads the object from the API server and re-checks `celFilter` (so a change the watch missed can't fire a stale run), then evaluates `inputMapping` against that fresh object and creates the run, subject to dedup and `run.maxConcurrentRuns` as usual.
+
+Fire for Pods that have been crash-looping for at least 5 minutes:
+
+```yaml
+spec:
+  run:
+    maxConcurrentRuns: 3
+  inputs:
+    - name: namespace
+    - name: workload
+  triggers:
+    - event:
+        resources:
+          - apiVersion: v1
+            kind: Pod
+            namespace: default
+        operations:
+          - UPDATE
+        celFilter: >-
+          object.status.containerStatuses.exists(c,
+            has(c.state.waiting) && c.state.waiting.reason == "CrashLoopBackOff")
+        for: 5m
+        inputMapping:
+          namespace: "object.metadata.namespace"
+          workload: "object.metadata.name"
+        dedupKey: "object.metadata.uid"
+        dedupWindow: 1h
+```
+
+Notes:
+
+- `for` requires `celFilter` (it is the condition being held); the admission webhook rejects one without the other.
+- DELETE events always cancel a running clock, even if `operations` doesn't list `DELETE`.
+- The clock is in-memory. A controller restart or leader change starts it over for objects that are still matching.
+- If the condition keeps holding after a run fires, the next matching event starts a new clock; use `dedupKey`/`dedupWindow` to control how often the same object can fire again.
+- Editing the trigger (any field of this `event` entry) resets its clocks; other Workflow changes don't.
+
 ### Deduplication
 
 A single ArgoCD sync or FluxCD reconciliation generates multiple rapid UPDATE events as the resource moves through state transitions. Without deduplication, one deployment would create several WorkflowRuns.
