@@ -135,8 +135,12 @@ verify-codegen: manifests generate codegen-docs ## Fail if generated CRDs, deepc
 ##@ Development (misc)
 
 .PHONY: licenses
-licenses: ## Regenerate THIRD_PARTY_LICENSES.md
-	./hack/gen-third-party-licenses.sh > THIRD_PARTY_LICENSES.md
+licenses: go-licenses ## Regenerate THIRD_PARTY_LICENSES.md
+	@tmp=$$(mktemp THIRD_PARTY_LICENSES.md.XXXXXX); \
+	trap 'rm -f "$$tmp"' EXIT; \
+	GO_LICENSES="$(GO_LICENSES)" ./hack/gen-third-party-licenses.sh > "$$tmp"; \
+	chmod 644 "$$tmp"; \
+	mv "$$tmp" THIRD_PARTY_LICENSES.md
 
 .PHONY: fmt
 fmt: ## Run go fmt against code.
@@ -489,6 +493,7 @@ KUBECTL ?= kubectl
 KUSTOMIZE ?= $(LOCALBIN)/kustomize-$(KUSTOMIZE_VERSION)
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen-$(CONTROLLER_TOOLS_VERSION)
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint-$(GOLANGCI_LINT_VERSION)
+GO_LICENSES ?= $(LOCALBIN)/go-licenses-$(GO_LICENSES_VERSION)
 CRD_REF_DOCS ?= $(LOCALBIN)/crd-ref-docs
 KO ?= $(LOCALBIN)/ko-$(KO_VERSION)
 # Try to use system helm first, fall back to local installation
@@ -498,9 +503,16 @@ HELM ?= $(shell which helm 2>/dev/null || echo $(LOCALBIN)/helm-$(HELM_VERSION))
 KUSTOMIZE_VERSION ?= v5.3.0
 CONTROLLER_TOOLS_VERSION ?= v0.20.0
 GOLANGCI_LINT_VERSION ?= v2.11.4
+GO_LICENSES_VERSION ?= v2.0.1
 CRD_REF_DOCS_VERSION ?= v0.3.0
 KO_VERSION ?= v0.17.1
 HELM_VERSION ?= v3.13.0
+
+.PHONY: go-licenses
+go-licenses: $(GO_LICENSES) ## Download go-licenses locally if necessary.
+$(GO_LICENSES): | $(LOCALBIN)
+	GOBIN="$(LOCALBIN)" go install github.com/google/go-licenses/v2@$(GO_LICENSES_VERSION)
+	mv "$(LOCALBIN)/go-licenses" "$@"
 
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.

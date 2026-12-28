@@ -1,6 +1,6 @@
 # Third-Party License Attributions
 
-This project (OttoFlow) uses the following third-party Go packages (as resolved by go-licenses; some rows are sub-packages of a shared module). Generated with `go-licenses` from `go.mod` on 2026-11-17.
+This project (OttoFlow) uses the following third-party Go packages (as resolved by go-licenses; some rows are sub-packages of a shared module). Generated with `go-licenses` from `go.mod`.
 
 ## Summary
 
@@ -66,7 +66,7 @@ This project (OttoFlow) uses the following third-party Go packages (as resolved 
 | `github.com/go-openapi/swag/yamlutils` | https://github.com/go-openapi/swag/blob/yamlutils/v0.27.1/yamlutils/LICENSE |
 | `github.com/google/cel-go` | https://github.com/google/cel-go/blob/v0.31.0/LICENSE |
 | `github.com/google/gnostic-models` | https://github.com/google/gnostic-models/blob/v0.7.1/LICENSE |
-| `github.com/google/go-containerregistry` | https://github.com/google/go-containerregistry/blob/v0.22.0/LICENSE |
+| `github.com/google/go-containerregistry` | https://github.com/google/go-containerregistry/blob/v0.22.1/LICENSE |
 | `github.com/google/s2a-go` | https://github.com/google/s2a-go/blob/v0.1.9/LICENSE.md |
 | `github.com/googleapis/enterprise-certificate-proxy/client` | https://github.com/googleapis/enterprise-certificate-proxy/blob/v0.3.14/LICENSE |
 | `github.com/klauspost/compress` | https://github.com/klauspost/compress/blob/v1.20.2/LICENSE |
@@ -80,10 +80,10 @@ This project (OttoFlow) uses the following third-party Go packages (as resolved 
 | `github.com/openai/openai-go` | https://github.com/openai/openai-go/blob/v1.12.0/LICENSE |
 | `github.com/opencontainers/go-digest` | https://github.com/opencontainers/go-digest/blob/v1.0.0/LICENSE |
 | `github.com/opencontainers/image-spec/specs-go` | https://github.com/opencontainers/image-spec/blob/v1.1.1/LICENSE |
-| `github.com/prometheus/client_golang` | https://github.com/prometheus/client_golang/blob/v1.24.1/LICENSE |
-| `github.com/prometheus/client_model/go` | https://github.com/prometheus/client_model/blob/v0.6.2/LICENSE |
-| `github.com/prometheus/common` | https://github.com/prometheus/common/blob/v0.70.1/LICENSE |
-| `github.com/prometheus/procfs` | https://github.com/prometheus/procfs/blob/v0.21.1/LICENSE |
+| `github.com/prometheus/client_golang` | https://github.com/prometheus/client_golang/blob/v1.25.0/LICENSE |
+| `github.com/prometheus/client_model/go` | https://github.com/prometheus/client_model/blob/v0.6.3/LICENSE |
+| `github.com/prometheus/common` | https://github.com/prometheus/common/blob/v0.72.0/LICENSE |
+| `github.com/prometheus/procfs` | https://github.com/prometheus/procfs/blob/v0.22.0/LICENSE |
 | `github.com/santhosh-tekuri/jsonschema/v6` | https://github.com/santhosh-tekuri/jsonschema/blob/v6.0.2/LICENSE |
 | `github.com/spf13/cobra` | https://github.com/spf13/cobra/blob/v1.10.2/LICENSE.txt |
 | `github.com/zach-klippenstein/goregen` | https://github.com/zach-klippenstein/goregen/blob/795b5e3961ea/LICENSE.txt |
@@ -118,7 +118,7 @@ This project (OttoFlow) uses the following third-party Go packages (as resolved 
 | `k8s.io/streaming/pkg` | https://github.com/kubernetes/streaming/blob/v0.37.2/LICENSE |
 | `k8s.io/utils` | https://github.com/kubernetes/utils/blob/be93311217bd/LICENSE |
 | `k8s.io/utils/third_party/forked/golang/btree` | https://github.com/kubernetes/utils/blob/be93311217bd/third_party/forked/golang/btree/LICENSE |
-| `sigs.k8s.io/controller-runtime` | https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.2/LICENSE |
+| `sigs.k8s.io/controller-runtime` | https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/LICENSE |
 | `sigs.k8s.io/json` | https://github.com/kubernetes-sigs/json/blob/2d320260d730/LICENSE |
 | `sigs.k8s.io/randfill` | https://github.com/kubernetes-sigs/randfill/blob/v1.0.0/LICENSE |
 | `sigs.k8s.io/structured-merge-diff/v6` | https://github.com/kubernetes-sigs/structured-merge-diff/blob/v6.4.2/LICENSE |
@@ -168,7 +168,7 @@ This project (OttoFlow) uses the following third-party Go packages (as resolved 
 | `github.com/mattn/go-runewidth` | https://github.com/mattn/go-runewidth/blob/v0.0.19/LICENSE |
 | `github.com/muesli/reflow` | https://github.com/muesli/reflow/blob/v0.3.0/LICENSE |
 | `github.com/muesli/termenv` | https://github.com/muesli/termenv/blob/v0.16.0/LICENSE |
-| `github.com/onsi/ginkgo/v2` | https://github.com/onsi/ginkgo/blob/v2.32.1/LICENSE |
+| `github.com/onsi/ginkgo/v2` | https://github.com/onsi/ginkgo/blob/v2.34.0/LICENSE |
 | `github.com/rivo/uniseg` | https://github.com/rivo/uniseg/blob/v0.4.7/LICENSE.txt |
 | `github.com/robfig/cron/v3` | https://github.com/robfig/cron/blob/v3.0.1/LICENSE |
 | `github.com/sirupsen/logrus` | https://github.com/sirupsen/logrus/blob/v1.9.4/LICENSE |
@@ -206,7 +206,7 @@ This project (OttoFlow) uses the following third-party Go packages (as resolved 
 | `github.com/moby/spdystream/spdy` | https://github.com/moby/spdystream/blob/v0.5.1/spdy/LICENSE |
 | `github.com/munnerz/goautoneg` | https://github.com/munnerz/goautoneg/blob/a7dc8b61c822/LICENSE |
 | `github.com/pmezard/go-difflib/difflib` | https://github.com/pmezard/go-difflib/blob/5d4384ee4fb2/LICENSE |
-| `github.com/prometheus/client_golang/internal/github.com/golang/gddo/httputil` | https://github.com/prometheus/client_golang/blob/v1.24.1/internal/github.com/golang/gddo/LICENSE |
+| `github.com/prometheus/client_golang/internal/github.com/golang/gddo/httputil` | https://github.com/prometheus/client_golang/blob/v1.25.0/internal/github.com/golang/gddo/LICENSE |
 | `github.com/spf13/pflag` | https://github.com/spf13/pflag/blob/v1.0.10/LICENSE |
 | `github.com/yosida95/uritemplate/v3` | https://github.com/yosida95/uritemplate/blob/v3.0.2/LICENSE |
 | `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp` | https://github.com/open-telemetry/opentelemetry-go-contrib/blob/instrumentation/net/http/otelhttp/v0.69.0/instrumentation/net/http/otelhttp/LICENSE |
@@ -221,14 +221,14 @@ This project (OttoFlow) uses the following third-party Go packages (as resolved 
 | `golang.org/x/exp/slices` | https://cs.opensource.google/go/x/exp/+/746e56fc:LICENSE |
 | `golang.org/x/mod/semver` | https://cs.opensource.google/go/x/mod/+/v0.42.0:LICENSE |
 | `golang.org/x/net` | https://cs.opensource.google/go/x/net/+/v0.62.0:LICENSE |
-| `golang.org/x/oauth2` | https://cs.opensource.google/go/x/oauth2/+/v0.36.0:LICENSE |
+| `golang.org/x/oauth2` | https://cs.opensource.google/go/x/oauth2/+/v0.37.0:LICENSE |
 | `golang.org/x/sync` | https://cs.opensource.google/go/x/sync/+/v0.25.0:LICENSE |
-| `golang.org/x/sys/unix` | https://cs.opensource.google/go/x/sys/+/v0.50.0:LICENSE |
+| `golang.org/x/sys` | https://cs.opensource.google/go/x/sys/+/v0.50.0:LICENSE |
 | `golang.org/x/term` | https://cs.opensource.google/go/x/term/+/v0.48.0:LICENSE |
 | `golang.org/x/text` | https://cs.opensource.google/go/x/text/+/v0.44.0:LICENSE |
 | `golang.org/x/time/rate` | https://cs.opensource.google/go/x/time/+/v0.15.0:LICENSE |
 | `golang.org/x/tools` | https://cs.opensource.google/go/x/tools/+/v0.52.0:LICENSE |
-| `google.golang.org/protobuf` | https://github.com/protocolbuffers/protobuf-go/blob/f2248ac996af/LICENSE |
+| `google.golang.org/protobuf` | https://github.com/protocolbuffers/protobuf-go/blob/v1.36.12/LICENSE |
 | `gopkg.in/evanphx/json-patch.v4` | https://github.com/evanphx/json-patch/blob/v4.13.0/LICENSE |
 | `gopkg.in/inf.v0` | https://github.com/go-inf/inf/blob/v0.9.1/LICENSE |
 | `k8s.io/apimachinery/third_party/forked/golang` | https://github.com/kubernetes/apimachinery/blob/v0.37.2/third_party/forked/golang/LICENSE |
