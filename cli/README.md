@@ -16,6 +16,23 @@ go build -o bin/ottoflow ./cli
 make build-cli
 ```
 
+### Run from Windows PowerShell with Docker Desktop
+
+With Docker Desktop running Linux containers, open PowerShell at the repository
+root. This example uses the Go version from `go.mod` and runs a local workflow
+without installing Go, configuring Kubernetes, or supplying an API key.
+
+```powershell
+$goVersion = (Select-String -Path go.mod -Pattern '^go (\S+)').Matches[0].Groups[1].Value
+docker run --rm --mount "type=bind,source=$($PWD.Path),target=/src,readonly" `
+  -v ottoflow-go-mod:/go/pkg/mod -v ottoflow-go-build:/root/.cache/go-build `
+  -w /src "golang:$goVersion" go run ./cli run samples/workflows/features/hello-world.yaml --input name=World
+```
+
+The first run downloads the image and dependencies. Docker keeps the module
+and build caches in the two named volumes for subsequent runs. Look for
+`Hello, World!` in the output.
+
 ## Usage
 
 Run a workflow locally, no cluster needed — by path:
