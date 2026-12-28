@@ -145,6 +145,14 @@ jobs:
       - name: Verify generated CRDs, deepcopy code, and docs are up to date
         run: make verify-codegen
 
+      - name: Verify third-party license inventory
+        run: |
+          make licenses
+          git diff --exit-code -- THIRD_PARTY_LICENSES.md || {
+            echo "::error::Run make licenses and commit THIRD_PARTY_LICENSES.md"
+            exit 1
+          }
+
   validate-samples:
     runs-on: ubuntu-latest
     permissions:

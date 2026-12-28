@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Regenerate THIRD_PARTY_LICENSES.md from go.mod via go-licenses.
-# Usage: ./hack/gen-third-party-licenses.sh > THIRD_PARTY_LICENSES.md
-# Requires: go-licenses (go install github.com/google/go-licenses@latest)
+# Usage: make licenses
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -14,17 +13,37 @@ export LC_ALL=C
 # them. Pin both to the commit that added the (Apache-2.0) root LICENSE.
 kyverno_pkg_license_sha="456016242e005e2ac960de917a8aa260b717c8e6"
 
-csv="$(go-licenses csv ./... 2>/dev/null)"
+# Scan the same build target on developer machines and in CI.
+export GOOS=linux GOARCH=amd64 CGO_ENABLED=0
+csv="$("${GO_LICENSES:-go-licenses}" report --ignore github.com/nirmata/ottoflow ./...)"
 
-# Drop this module's own packages (not third-party) and the
-# github.com/hashicorp/golang-lru/v2/simplelru sub-package: it is MPL-2.0,
+# Drop the github.com/hashicorp/golang-lru/v2/simplelru sub-package: it is
 # already covered by the golang-lru/v2 module's root LICENSE row below, and
 # go-licenses points it at a non-existent LICENSE_list file rather than the
 # module's actual LICENSE.
-csv="$(grep -v '^github\.com/nirmata/ottoflow' <<<"$csv" | grep -v '^github\.com/hashicorp/golang-lru/v2/simplelru,')"
+csv="$(grep -v '^github\.com/hashicorp/golang-lru/v2/simplelru,' <<<"$csv")"
 
 # Fix up the two kyverno/pkg submodules go-licenses can't resolve.
 csv="$(sed -E "s#^(github\.com/kyverno/pkg/(certmanager|tls)),Unknown,Unknown#\\1,https://github.com/kyverno/pkg/blob/${kyverno_pkg_license_sha}/LICENSE,Apache-2.0#" <<<"$csv")"
+
+# A successful scan can still omit packages. Match each row to its nearest
+# module, excluding test-only imports just as the scanner does.
+go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}},{{.Indirect}}{{end}}{{end}}' ./... |
+awk -F, '
+  NR == FNR { indirect[$1] = $2; next }
+  {
+    path = $1
+    while (!(path in indirect) && sub(/\/[^/]+$/, "", path)) {}
+    seen[path] = 1
+  }
+  END {
+    for (m in indirect) if (indirect[m] == "false" && !(m in seen)) {
+      print "Missing license for direct dependency: " m > "/dev/stderr"
+      failed = 1
+    }
+    exit failed
+  }
+' - <(printf '%s\n' "$csv")
 
 csv="$(sort -t, -k3,3 -k1,1 <<<"$csv")"
 total="$(grep -c '^' <<<"$csv")"
@@ -32,7 +51,7 @@ licenses="$(cut -d, -f3 <<<"$csv" | sort | uniq -c | sort -rn)"
 
 echo "# Third-Party License Attributions"
 echo
-echo "This project (OttoFlow) uses the following third-party Go packages (as resolved by go-licenses; some rows are sub-packages of a shared module). Generated with \`go-licenses\` from \`go.mod\` on $(date -I)."
+echo "This project (OttoFlow) uses the following third-party Go packages (as resolved by go-licenses; some rows are sub-packages of a shared module). Generated with \`go-licenses\` from \`go.mod\`."
 echo
 echo "## Summary"
 echo
