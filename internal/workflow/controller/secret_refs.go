@@ -597,7 +597,8 @@ func validateSecretRefPolicy(refs []resolvedSecretRef, runNamespace string, cfg 
 				"the operator-configured allowlist. This reference is resolved by the agent-executor service (under "+
 				"agent-executor's own RBAC), not by the workflow runner; the allowlist is what gates it. Either move "+
 				"the secret into namespace %q, or have an operator add namespace %q to "+
-				"--secret-ref-allowed-namespaces and confirm agent-executor's RBAC can read Secrets there",
+				"--secret-ref-allowed-namespaces on both the controller and the agent-executor, and confirm "+
+				"agent-executor's RBAC can read Secrets there",
 			ref.Origin, ref.Namespace, runNamespace, runNamespace, ref.Namespace,
 		)
 	}

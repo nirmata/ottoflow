@@ -16,6 +16,7 @@ import (
 	_ "net/http/pprof" // registers /debug/pprof handlers on DefaultServeMux
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -69,6 +70,10 @@ func main() {
 	callerNamespaceFlag := flag.String("agent-executor-caller-namespace", "ottoflow",
 		"Namespace for RBAC auth: agent executor checks invoke callers.gate.ottoflow.nirmata.io/agent-executor-caller "+
 			"via SubjectAccessReview")
+	secretRefAllowedNamespaces := flag.String("secret-ref-allowed-namespaces",
+		os.Getenv("SECRET_REF_ALLOWED_NAMESPACES"),
+		"Comma-separated namespaces, besides the caller's own, whose Secrets an MCPServer may reference; "+
+			"set the same list as the controller's --secret-ref-allowed-namespaces")
 	enableProfile := flag.Bool("profile", false,
 		"Enable pprof profiling endpoint (CPU, heap, goroutine). Never enable in production.")
 	profilePort := flag.Int("profiler-port", 6060,
@@ -113,6 +118,8 @@ func main() {
 	if err != nil {
 		klog.Fatalf("Failed to create Kubernetes client: %v", err)
 	}
+	// A Secret Get through k8sClient must be in the caller's namespace or an allowlisted one.
+	k8sClient = agent.NewSecretRefPolicyClient(k8sClient, namespaceSet(*secretRefAllowedNamespaces))
 
 	// Create Kubernetes clientset for TokenReview and SubjectAccessReview APIs
 	clientset, err := createK8sClientset()
@@ -249,6 +256,18 @@ func createTLSServer(
 			GetCertificate: getCertificate,
 		},
 	}
+}
+
+// namespaceSet parses a comma-separated namespace list, as the controller parses its
+// --secret-ref-allowed-namespaces.
+func namespaceSet(list string) map[string]struct{} {
+	set := make(map[string]struct{})
+	for _, ns := range strings.Split(list, ",") {
+		if ns = strings.TrimSpace(ns); ns != "" {
+			set[ns] = struct{}{}
+		}
+	}
+	return set
 }
 
 func createScheme() *runtime.Scheme {

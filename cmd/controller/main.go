@@ -547,7 +547,9 @@ func main() {
 		Handler: admission.WithValidator(scheme, &ottowebhook.AgentValidator{}),
 	})
 	mgr.GetWebhookServer().Register(hookPathMCPServer, &ctrlwebhook.Admission{
-		Handler: admission.WithValidator(scheme, &ottowebhook.MCPServerValidator{}),
+		Handler: admission.WithValidator(scheme, &ottowebhook.MCPServerValidator{
+			SecretRefAllowedNamespaces: secretRefAllowedNamespaces,
+		}),
 	})
 	setupLog.Info("registered validating webhooks",
 		"workflow", hookPathWorkflow, "workflowRun", hookPathWorkflowRun,
