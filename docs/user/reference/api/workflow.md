@@ -84,8 +84,8 @@ Each step has a unique **name** (camelCase) and exactly one execution type (expr
 | `expressions` | [][Expression](#expression) | No | CEL expressions for **expression steps only**. A step takes exactly one action: when a step has an action field (resourceQuery, agentRef, etc.), its `expressions` are **not** evaluated. |
 | `outputs` | [][Output](#output) | No | Key-value pairs written to shared context (readable as `variables.<name>` by later steps). Evaluated for every step type except workflowRef and waitForCallback, and ignored at the call site of a stepTemplateRef step. On resourceQuery, mutate and prometheusQuery steps they are evaluated after the type's own outputs (`resourceQuery.outputs`, `mutate.outputs`, `prometheusQuery.outputs`). |
 | `matchConditions` | [][MatchCondition](#matchcondition) | No | Step runs only if ALL conditions evaluate to true. |
-| `retry` | [RetryPolicy](#retrypolicy) | No | Accepted but not applied. |
-| `timeout` | string | No | Accepted but not applied. Applied timeouts are set separately, such as `waitForCallback.timeout` and `externalAgentRef.timeout`. |
+| `retry` | [RetryPolicy](#retrypolicy) | No | Retries the step when it fails. On a stepTemplateRef step it also covers the template lookup and argument evaluation. Ignored on forEach steps (set `forEach.step.retry` for the items) and waitForCallback steps. |
+| `timeout` | string | No | Maximum duration of each attempt (e.g. `30s`); the attempt fails with a `TimeoutError` when exceeded. On a forEach step it bounds the whole loop. Not applied to waitForCallback steps (use `waitForCallback.timeout`). |
 | `failurePolicy` | string | No | `Fail` (default) or `Continue`. Applies to the step it is declared on, not to following steps. |
 
 ### Expression
@@ -104,7 +104,7 @@ Each step has a unique **name** (camelCase) and exactly one execution type (expr
 
 ### RetryPolicy
 
-The step-level `retry` field is accepted but not applied.
+Retries a failed step. The policy is validated before the first attempt, so an invalid interval, strategy, `errorType` or `errorMessage` regex fails the step at once. The error of a step that was retried says how many attempts ran. Retries are recorded in the step's status (`retryCount`, `lastRetryTime`, `nextRetryTime`), except for forEach items. Agent steps already retry connection failures inside the agent exec client, so `attempts: N` can mean more than N calls to the agent executor.
 
 | Field | Type | Description |
 |-------|------|-------------|
